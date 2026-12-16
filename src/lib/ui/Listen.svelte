@@ -222,9 +222,9 @@
       // frame the ground that answers: the spread of the louder echoes' distances
       const dists = [...named].sort((a, b) => b.levelDb - a.levelDb).slice(0, 5).map((e) => e.distance).sort((a, b) => a - b);
       const typical = dists.length ? dists[Math.floor(dists.length / 2)] : 0;
-      const frameD = placeInfo?.structure ? 150 : p.urban ? Math.max(380, Math.min(900, typical * 2.2)) : Math.max(600, Math.min(2600, typical * 0.7 + 400));
+      const frameD = placeInfo?.structure ? 150 : p.urban ? Math.max(380, Math.min(900, typical * 2.2)) : Math.max(900, Math.min(3000, typical * 1.2 + 500));
       // terrain: look down over your shoulder into what answers; cities and wonders: a lower angle
-      scene?.frame(h, frameD, false, placeInfo?.structure || p.urban ? 21 : 32);
+      scene?.frame(h, frameD, false, placeInfo?.structure || p.urban ? 21 : 24);
       phase = 'ready';
       warm(choice);
     } catch (e) {

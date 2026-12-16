@@ -122,17 +122,23 @@ self.onmessage = async (ev: MessageEvent<ToWorker>) => {
       // glow: log loudness to 0..255, 60 dB of range below the loudest answering patch
       const glow = merged.glow.map((g, li) => {
         const dims = msg.dims[li];
-        // normalise to the strongest answering ground beyond where echoes begin (the ground at your
-        // feet is not an echo)
+        // The ink shows WHICH ground answers, not how loud each answer arrives: weight by distance
+        // squared (undoing one leg of spreading), so a great cliff far off reads as strongly as the
+        // slope at your feet. Nothing inside the first echo distance is inked.
         const r0 = (merged.c * msg.echoStart) / 2 + 10;
         let mx = 0;
         for (let j = 0; j < dims.ny; j++) {
           const dn = (dims.cj - j) * dims.cell;
           for (let i = 0; i < dims.nx; i++) {
             const de = (i - dims.ci) * dims.cell;
-            if (de * de + dn * dn < r0 * r0) continue;
-            const v = g[j * dims.nx + i];
-            if (v > mx) mx = v;
+            const d2 = de * de + dn * dn;
+            const k = j * dims.nx + i;
+            if (d2 < r0 * r0) {
+              g[k] = 0;
+              continue;
+            }
+            g[k] *= d2;
+            if (g[k] > mx) mx = g[k];
           }
         }
         const out = new Uint8Array(g.length);
