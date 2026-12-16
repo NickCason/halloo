@@ -15,6 +15,11 @@
   --sky: #e3e8e6;
   --sheet: rgba(234, 237, 230, 0.94);
   --focus: #1f4fb8;
+  /* the 3D ground: heights, lowlands, shaded slopes, and the light on sunlit slopes */
+  --ground-high: #eef0ea;
+  --ground-low: #c3cdb9;
+  --ground-shadow: #5f6688;
+  --ground-light: #fff9e8;
   --shadow-sheet: 0 -1px 0 rgba(29, 40, 51, 0.12), 0 -12px 32px rgba(29, 40, 51, 0.08);
 
   --serif: 'IM Fell English', 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
@@ -48,6 +53,10 @@
     --sky: #161c28;
     --sheet: rgba(27, 34, 48, 0.94);
     --focus: #8eb0ff;
+    --ground-high: #9aa6ba;
+    --ground-low: #56677a;
+    --ground-shadow: #161d2b;
+    --ground-light: #d6e1f5;
     --shadow-sheet: 0 -1px 0 rgba(0, 0, 0, 0.4), 0 -12px 32px rgba(0, 0, 0, 0.35);
     color-scheme: dark;
   }

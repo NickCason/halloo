@@ -18,6 +18,8 @@ export interface Features {
   water: number[][][][];
   cover: { rings: number[][][]; mat: number }[];
   peaks: { east: number; north: number; name: string; ele: number | null }[];
+  /** Named streets (polylines in local metres), to say whose facades answered. */
+  streets: { name: string; line: number[][] }[];
   /** rings are in local metres: [east, north] */
 }
 
@@ -53,7 +55,7 @@ export async function loadFeatures(spec: FeatureSpec, fetcher: Fetcher): Promise
   const c = lonLatToWorldPx(lon, lat, z);
   const hp = radius / mpp;
   const tiles = tilesCovering(c.x - hp, c.y - hp, c.x + hp, c.y + hp, z);
-  const out: Features = { buildings: [], water: [], cover: [], peaks: [] };
+  const out: Features = { buildings: [], water: [], cover: [], peaks: [], streets: [] };
   await Promise.all(
     tiles.map(async (t) => {
       const buf = await fetcher(tileUrl(template, t.z, t.wx, t.wy));
@@ -100,6 +102,18 @@ export async function loadFeatures(spec: FeatureSpec, fetcher: Fetcher): Promise
           const mat = COVER[String(props.subclass ?? '')] ?? COVER[String(props.class ?? '')];
           if (mat === undefined) continue;
           out.cover.push({ rings: f.loadGeometry().map((ring) => ring.map(conv)), mat });
+        }
+      }
+      const tn = vt.layers['transportation_name'];
+      if (tn && spec.z >= 14) {
+        const conv = toLocal(tn.extent);
+        for (let i = 0; i < tn.length; i++) {
+          const f = tn.feature(i);
+          if (f.type !== 2) continue;
+          const props = f.properties as Record<string, unknown>;
+          const name = String(props['name:en'] ?? props.name_en ?? props.name ?? '');
+          if (!name) continue;
+          for (const line of f.loadGeometry()) out.streets.push({ name, line: line.map(conv) });
         }
       }
       const pk = vt.layers['mountain_peak'];

@@ -20,11 +20,23 @@ export interface PlaceRequest {
   onProgress?: (stage: string, frac: number) => void;
 }
 
+export interface Block {
+  /** Outer ring, local metres [east, north, east, north, ...]. */
+  ring: Float32Array;
+  /** Ground under the block and its roof, absolute metres. */
+  base: number;
+  top: number;
+}
+
 export interface Place {
   levels: Level[];
   urban: boolean;
   buildingSamples: number;
   peaks: Features['peaks'];
+  streets: Features['streets'];
+  /** For drawing: the fine grid's heights without buildings, and the buildings as blocks. */
+  groundOnly: Float32Array | null;
+  blocks: Block[];
   near: Heightfield;
   far: Heightfield;
   groundZ: number;
@@ -39,7 +51,7 @@ export async function buildPlace(req: PlaceRequest): Promise<Place> {
   const { lat, lon, fetcher } = req;
   let done = 0;
   const tick = (stage: string) => req.onProgress?.(stage, ++done / 4);
-  const empty: Features = { buildings: [], water: [], cover: [], peaks: [] };
+  const empty: Features = { buildings: [], water: [], cover: [], peaks: [], streets: [] };
   const [nearT, farT, nearF, farF] = await Promise.all([
     loadTerrainGrid({ lat, lon, z: 14, radius: nearRadius + 200 }, fetcher, req.terrainTemplate).then((v) => (tick('terrain'), v)),
     loadTerrainGrid({ lat, lon, z: 13, radius: farRadius + 300 }, fetcher, req.terrainTemplate).then((v) => (tick('terrain'), v)),
@@ -69,6 +81,8 @@ export async function buildPlace(req: PlaceRequest): Promise<Place> {
   let levels: Level[];
   let buildingSamples = 0;
   let near = nearT;
+  let groundOnly: Float32Array | null = null;
+  const blocks: Block[] = [];
   if (urban) {
     const city = resample(nearT, URBAN_CELL, URBAN_RADIUS + 60);
     // fade buildings out toward the edge of the fine grid so they do not end in a false wall
@@ -83,8 +97,22 @@ export async function buildPlace(req: PlaceRequest): Promise<Place> {
         })
         .filter((b) => b.height > 0),
     };
+    groundOnly = new Float32Array(city.z);
     buildingSamples = applyFeatures(city, faded, true);
     near = city;
+    for (const b of faded.buildings) {
+      const outer = b.rings[0];
+      if (!outer || outer.length < 3 || b.height - b.minHeight < 2) continue;
+      let base = Infinity;
+      const ring = new Float32Array(outer.length * 2);
+      outer.forEach((p, k) => {
+        ring[k * 2] = p[0];
+        ring[k * 2 + 1] = p[1];
+        if (nearT.contains(p[0], p[1])) base = Math.min(base, nearT.height(p[0], p[1]));
+      });
+      if (!Number.isFinite(base)) continue;
+      blocks.push({ ring, base: base + b.minHeight, top: base + b.height });
+    }
     levels = [
       { hf: city, maxRange: URBAN_RADIUS, step: 1 },
       { hf: farT, maxRange: farRadius, step: mpp13 / 2 },
@@ -98,5 +126,36 @@ export async function buildPlace(req: PlaceRequest): Promise<Place> {
   }
   const peaks = [...nearF.peaks];
   for (const p of farF.peaks) if (!peaks.some((q) => q.name === p.name)) peaks.push(p);
-  return { levels, urban, buildingSamples, peaks, near, far: farT, groundZ: near.height(0, 0) };
+  const streets = urban ? nearF.streets.filter((st) => st.line.some((p) => Math.hypot(p[0], p[1]) < URBAN_RADIUS)) : [];
+  // you stand on the street, never on a roof
+  const groundZ = groundOnly ? nearT.height(0, 0) : near.height(0, 0);
+  return { levels, urban, buildingSamples, peaks, streets, groundOnly, blocks, near, far: farT, groundZ };
+}
+
+/** If the spot is inside a building, the nearest open ground within 80 m (local metres), else null. */
+export function openGroundNear(place: Place): { east: number; north: number } | null {
+  if (!place.urban) return null;
+  const hf = place.near;
+  const k0 = hf.index(0, 0);
+  if (k0 < 0 || hf.mat[k0] !== 6) return null; // 6 = Mat.Building
+  const maxR = Math.ceil(80 / hf.cell);
+  for (let r = 1; r <= maxR; r++) {
+    let best: { east: number; north: number; d: number } | null = null;
+    for (let dj = -r; dj <= r; dj++) {
+      for (let di = -r; di <= r; di++) {
+        if (Math.max(Math.abs(di), Math.abs(dj)) !== r) continue;
+        const east = di * hf.cell;
+        const north = -dj * hf.cell;
+        const k = hf.index(east, north);
+        if (k < 0 || hf.mat[k] === 6) continue;
+        // keep clear of walls: all four neighbours open too
+        const ok = [hf.index(east + hf.cell, north), hf.index(east - hf.cell, north), hf.index(east, north + hf.cell), hf.index(east, north - hf.cell)].every((q) => q >= 0 && hf.mat[q] !== 6);
+        if (!ok) continue;
+        const d = Math.hypot(east, north);
+        if (!best || d < best.d) best = { east, north, d };
+      }
+    }
+    if (best) return { east: best.east, north: best.north };
+  }
+  return null;
 }

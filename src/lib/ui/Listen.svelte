@@ -43,6 +43,9 @@
   let selected = $state<number | null>(null);
   let panelOpen = $state(false);
   let micNote = $state<string | null>(null);
+  let movedNote = $state<string | null>(null);
+  // where you actually stand (nudged out of a building if the spot was inside one)
+  let here = $state(untrack(() => ({ lat, lon })));
   let recLevel = $state(0);
   let recSeconds = $state(0);
   let facing = $state(0);
@@ -89,9 +92,10 @@
 
   function palette(): Palette {
     return {
-      paper: cssVar('--paper'),
-      valley: cssVar('--valley'),
-      shadow: cssVar('--shadow'),
+      paper: cssVar('--ground-high'),
+      valley: cssVar('--ground-low'),
+      shadow: cssVar('--ground-shadow'),
+      light: cssVar('--ground-light'),
       ink: cssVar('--ink'),
       blue: cssVar('--blue'),
       red: cssVar('--red'),
@@ -99,9 +103,36 @@
     };
   }
 
+  /** Distance from a point to a polyline (local metres). */
+  function distToLine(px: number, py: number, line: number[][]): number {
+    let best = Infinity;
+    for (let i = 0; i + 1 < line.length; i++) {
+      const [ax, ay] = line[i];
+      const [bx, by] = line[i + 1];
+      const dx = bx - ax;
+      const dy = by - ay;
+      const l2 = dx * dx + dy * dy || 1;
+      const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / l2));
+      best = Math.min(best, Math.hypot(px - (ax + t * dx), py - (ay + t * dy)));
+    }
+    return best;
+  }
+
   function nameFor(e: EchoEvent): string {
     if (!place) return 'Ground';
     const dist = Math.hypot(e.east, e.north);
+    if (place.urban && dist < 1200) {
+      let street: string | null = null;
+      let sd = 45;
+      for (const st of place.streets) {
+        const d = distToLine(e.east, e.north, st.line);
+        if (d < sd) {
+          sd = d;
+          street = st.name;
+        }
+      }
+      return street ? `Facades along ${street}` : 'Facades';
+    }
     let best: string | null = null;
     let bestD = Infinity;
     for (const p of place.peaks) {
@@ -112,7 +143,7 @@
       }
     }
     if (best) return `Toward ${best}`;
-    return place.urban && dist < 1200 ? 'Buildings' : dist < 150 ? 'Nearby ground' : 'Slopes';
+    return dist < 150 ? 'Nearby ground' : e.specularShare > 0.6 ? 'A rock face' : 'Slopes';
   }
 
   function fmtDist(m: number) {
@@ -139,6 +170,11 @@
     try {
       const p = await pool.build(lat, lon, (pr) => (progress = pr));
       place = p;
+      if (p.moved) {
+        movedNote = `This spot was inside a building, so you stand on the street ${Math.round(p.moved.metres)} m away.`;
+        here = { lat: p.lat, lon: p.lon };
+        router.quietly({ view: 'listen', lat: p.lat, lon: p.lon, heading: headingParam, sound: choice, place: placeId, name });
+      }
       scene?.setPlace(p);
       scene?.setResult(null, 1.7);
       scene?.frame(headingParam ?? 0, 2600, true);
@@ -345,14 +381,14 @@
 
   function faceView() {
     if (!scene || phase !== 'ready') return;
-    router.go({ view: 'listen', lat, lon, heading: Math.round(scene.viewBearing), sound: choice, place: placeId }, true);
+    router.go({ view: 'listen', lat: here.lat, lon: here.lon, heading: Math.round(scene.viewBearing), sound: choice, place: placeId, name }, true);
   }
 
   function moveTo(east: number, north: number) {
     if (phase === 'loading' || phase === 'recording') return;
     const dLat = north / 111320;
-    const dLon = east / (111320 * Math.cos((lat * Math.PI) / 180));
-    router.go({ view: 'listen', lat: lat + dLat, lon: lon + dLon, heading: null, sound: choice, place: null });
+    const dLon = east / (111320 * Math.cos((here.lat * Math.PI) / 180));
+    router.go({ view: 'listen', lat: here.lat + dLat, lon: here.lon + dLon, heading: null, sound: choice, place: null });
   }
 
   function saveSound() {
@@ -395,6 +431,8 @@
       phase: () => phase,
       result: () => result,
       envelope: () => envelope,
+      elapsed: () => elapsed,
+      named: () => named.map((e) => ({ t: e.t, distance: e.distance, levelDb: e.levelDb })),
     };
     scene.onTap = moveTo;
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
@@ -457,7 +495,7 @@
     </a>
     <div class="place">
       <h1>{title}</h1>
-      <p class="num">{lat.toFixed(4)}°, {lon.toFixed(4)}°{#if result}, facing {compassPoint(facing)}{/if}</p>
+      <p class="num">{here.lat.toFixed(4)}°, {here.lon.toFixed(4)}°{#if result}, facing {compassPoint(facing)}{/if}</p>
     </div>
     <button class="more" onclick={() => (panelOpen = !panelOpen)} aria-expanded={panelOpen} disabled={!result}>Details</button>
   </header>
@@ -476,7 +514,7 @@
 
   <p class="credit"><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap</a>, terrain from <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">AWS Terrain Tiles</a></p>
 
-  <section class="dock" aria-label="Call" bind:clientHeight={dockH}>
+  <section class="dock" class:shifted={panelOpen && !!result} aria-label="Call" bind:clientHeight={dockH}>
     {#if result}
       {#if named.length === 0}
         <p class="note">Nothing here faces you closely enough to answer. Try a spot nearer to cliffs or tall buildings: tap the ground to move.</p>
@@ -493,6 +531,7 @@
       {/if}
     {/if}
     {#if micNote}<p class="note" role="alert">{micNote}</p>{/if}
+    {#if movedNote}<p class="note">{movedNote}</p>{/if}
     <div class="sources" role="radiogroup" aria-label="What to call">
       <button role="radio" aria-checked={choice === 'voice'} class:on={choice === 'voice'} onclick={() => (choice = 'voice')}>Your voice</button>
       {#each SOURCES as s (s.id)}
@@ -849,6 +888,10 @@
     margin: 0;
   }
   @media (min-width: 900px) {
+    .dock.shifted {
+      left: calc((100% - 24rem) / 2);
+      width: min(46rem, calc(100% - 26rem));
+    }
     .dock {
       left: 50%;
       right: auto;

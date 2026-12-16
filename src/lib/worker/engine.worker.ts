@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 import { computeEchoes, mergeFields, type EchoField } from '../engine/echo';
 import { Heightfield } from '../engine/heightfield';
-import { buildPlace } from '../engine/place';
+import { buildPlace, openGroundNear } from '../engine/place';
 import { synthesize, ECHO_THRESHOLD_S } from '../engine/synth';
 import { OFM_TILEJSON } from '../engine/vectors';
 import type { FieldData, FromWorker, GridData, PlaceData, ResultData, ToWorker } from './protocol';
@@ -59,20 +59,37 @@ self.onmessage = async (ev: MessageEvent<ToWorker>) => {
   try {
     if (msg.type === 'build') {
       const tmpl = await getVectorTemplate();
-      const place = await buildPlace({
-        lat: msg.lat,
-        lon: msg.lon,
-        fetcher,
-        vectorTemplate: tmpl,
-        onProgress: (stage, frac) => post({ type: 'progress', id: msg.id, stage: stage === 'map' ? 'map' : 'terrain', frac }),
-      });
+      let lat = msg.lat;
+      let lon = msg.lon;
+      const build = () =>
+        buildPlace({
+          lat,
+          lon,
+          fetcher,
+          vectorTemplate: tmpl,
+          onProgress: (stage, frac) => post({ type: 'progress', id: msg.id, stage: stage === 'map' ? 'map' : 'terrain', frac }),
+        });
+      let place = await build();
+      let moved: { metres: number } | null = null;
+      const open = openGroundNear(place);
+      if (open) {
+        // step out of the building onto the street (the tiles are cached, so this is quick)
+        lat += open.north / 111320;
+        lon += open.east / (111320 * Math.cos((msg.lat * Math.PI) / 180));
+        moved = { metres: Math.hypot(open.east, open.north) };
+        place = await build();
+      }
       const data: PlaceData = {
-        lat: msg.lat,
-        lon: msg.lon,
+        lat,
+        lon,
+        moved,
         urban: place.urban,
         groundZ: place.groundZ,
         levels: place.levels.map((l) => ({ grid: toGrid(l.hf), maxRange: l.maxRange, step: l.step })),
         peaks: place.peaks,
+        streets: place.streets,
+        groundOnly: place.groundOnly,
+        blocks: place.blocks,
       };
       post({ type: 'built', id: msg.id, place: data }, data.levels.flatMap((l) => [l.grid.z.buffer as ArrayBuffer, l.grid.mat.buffer as ArrayBuffer]));
     } else if (msg.type === 'accumulate') {

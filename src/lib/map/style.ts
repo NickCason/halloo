@@ -71,7 +71,7 @@ export function mapStyle(): StyleSpecification {
           'hillshade-shadow-color': shadow,
           'hillshade-highlight-color': dark ? '#3a4660' : '#ffffff',
           'hillshade-accent-color': shadow,
-          'hillshade-exaggeration': ['interpolate', ['linear'], ['zoom'], 2, 0.35, 9, 0.55, 14, 0.45],
+          'hillshade-exaggeration': ['interpolate', ['linear'], ['zoom'], 1, 0.75, 6, 0.62, 10, 0.55, 14, 0.45],
           'hillshade-illumination-direction': 315,
         },
       },

@@ -12,6 +12,7 @@ export interface Palette {
   paper: string;
   valley: string;
   shadow: string;
+  light: string;
   ink: string;
   blue: string;
   red: string;
@@ -52,6 +53,7 @@ const FRAG = /* glsl */ `
   uniform vec3 cBlue;
   uniform vec3 cRed;
   uniform vec3 cSky;
+  uniform vec3 cLight;
   uniform float uContour;
   uniform float uMinH;
   uniform float uMaxH;
@@ -79,7 +81,7 @@ const FRAG = /* glsl */ `
     base = mix(base, mix(cPaper, cShadow, 0.18), smoothstep(0.35, 0.75, steep) * 0.45);
     // Imhof relief: lights warm, shadows cool blue-violet, flat ground calm
     float shade = clamp(0.6 + 0.85 * (lit - 0.55), 0.0, 1.0);
-    vec3 warmLight = mix(base, vec3(1.0, 0.975, 0.9), 0.45 * (1.0 - uDark));
+    vec3 warmLight = mix(base, cLight, 0.45);
     vec3 coolShadow = mix(base, cShadow, 0.7);
     vec3 col = mix(coolShadow, warmLight, smoothstep(0.0, 1.0, shade));
     // contours, with every fifth one stronger
@@ -119,6 +121,63 @@ const FRAG = /* glsl */ `
   }
 `;
 
+const BLOCK_FRAG = /* glsl */ `
+  uniform vec3 uLight;
+  uniform float uTime;
+  uniform float uC;
+  uniform vec3 uListener;
+  uniform sampler2D uGlow;
+  uniform vec4 uGrid; // ci, cj, cell, nx
+  uniform float uNy;
+  uniform vec3 cPaper;
+  uniform vec3 cShadow;
+  uniform vec3 cInk;
+  uniform vec3 cBlue;
+  uniform vec3 cRed;
+  uniform vec3 cSky;
+  uniform vec3 cLight;
+  uniform float uFogNear;
+  uniform float uFogFar;
+  varying vec3 vPos;
+  varying vec3 vNormal;
+  varying vec2 vUv;
+  void main() {
+    vec3 n = normalize(vNormal);
+    float lit = dot(n, uLight);
+    float roof = step(0.5, n.y);
+    vec3 base = mix(mix(cPaper, cShadow, 0.12), cPaper, roof);
+    float shade = clamp(0.62 + 0.8 * (lit - 0.4), 0.0, 1.0);
+    vec3 col = mix(mix(base, cShadow, 0.55), mix(base, cLight, 0.4), shade);
+    // storeys: faint lines every 3.5 m on walls
+    float st = vPos.y / 3.5;
+    float sl = 1.0 - smoothstep(0.0, fwidth(st) * 1.2, abs(fract(st - 0.5) - 0.5));
+    col = mix(col, cInk, sl * 0.08 * (1.0 - roof));
+    // the answer map of the fine grid, read at this wall's foot
+    vec2 g = vec2(uGrid.x + vPos.x / uGrid.z, uGrid.y + vPos.z / uGrid.z);
+    vec2 uv = vec2((g.x + 0.5) / uGrid.w, (g.y + 0.5) / uNy);
+    float d = distance(vPos, uListener);
+    if (uTime >= 0.0) {
+      float front = uC * uTime;
+      float wd = max(fwidth(d) * 1.6, 0.8);
+      float line = 1.0 - smoothstep(0.0, wd, abs(d - front));
+      float behind = front - d;
+      float wake = step(0.0, behind) * exp(-behind / (uC * 0.6)) * 0.22;
+      col = mix(col, cBlue, clamp(line * 0.95 + wake, 0.0, 1.0));
+      float gl = smoothstep(0.35, 0.92, texture2D(uGlow, uv).r) * (1.0 - roof);
+      float reached = step(d, front);
+      float since = uTime - 2.0 * d / uC;
+      float heard = smoothstep(-0.05, 0.1, since) * (1.0 - smoothstep(0.1, 1.5, since));
+      col = mix(col, cRed, clamp(gl * (reached * 0.5 + heard * 0.5), 0.0, 0.92));
+    } else {
+      float gl = smoothstep(0.45, 0.95, texture2D(uGlow, uv).r) * (1.0 - roof);
+      col = mix(col, cRed, gl * 0.4);
+    }
+    float fog = smoothstep(uFogNear, uFogFar, distance(vPos, cameraPosition));
+    col = mix(col, cSky, fog * 0.75);
+    gl_FragColor = vec4(col, 1.0);
+  }
+`;
+
 function color(hex: string) {
   return new THREE.Color(hex);
 }
@@ -137,6 +196,7 @@ export class TerrainScene {
   readonly camera: THREE.PerspectiveCamera;
   readonly controls: OrbitControls;
   private parts: Built[] = [];
+  private blocks: THREE.Mesh | null = null;
   private place: PlaceData | null = null;
   private listenerY = 1.7;
   private marker: THREE.Group;
@@ -211,6 +271,7 @@ export class TerrainScene {
     u.cBlue.value = color(p.blue);
     u.cRed.value = color(p.red);
     u.cSky.value = color(p.sky);
+    u.cLight.value = color(p.light);
   }
 
   private makeMarker(): THREE.Group {
@@ -228,6 +289,15 @@ export class TerrainScene {
     foot.rotation.x = -Math.PI / 2;
     foot.position.y = 0.02;
     g.add(foot);
+    // like a pin on a map, you stay visible even behind a building or a ridge
+    g.traverse((o) => {
+      const m = (o as THREE.Mesh).material as THREE.Material | undefined;
+      if (m) {
+        m.depthTest = false;
+        m.transparent = true;
+      }
+      o.renderOrder = 10;
+    });
     return g;
   }
 
@@ -257,7 +327,9 @@ export class TerrainScene {
     place.levels.forEach((lv, idx) => {
       const isFar = idx === place.levels.length - 1 && place.levels.length > 1;
       const maxSide = isFar ? 520 : 640;
-      const b = this.buildMesh(lv.grid, place.groundZ, maxSide, isFar ? nearReach - 2 * near.grid.cell : 0, { minH, maxH, contour });
+      // in cities the ground is drawn bare and the buildings as blocks on top
+      const grid = idx === 0 && place.groundOnly ? { ...lv.grid, z: place.groundOnly } : lv.grid;
+      const b = this.buildMesh(grid, place.groundZ, maxSide, isFar ? nearReach - 2 * near.grid.cell : 0, { minH, maxH, contour });
       if (isFar) {
         (b.mesh.material as THREE.ShaderMaterial).polygonOffset = true;
         (b.mesh.material as THREE.ShaderMaterial).polygonOffsetFactor = 2;
@@ -266,11 +338,97 @@ export class TerrainScene {
       this.parts.push(b);
       this.scene.add(b.mesh);
     });
+    if (this.blocks) {
+      this.scene.remove(this.blocks);
+      this.blocks.geometry.dispose();
+      (this.blocks.material as THREE.Material).dispose();
+      this.blocks = null;
+    }
+    if (place.blocks.length) this.blocks = this.buildBlocks(place);
+    if (this.blocks) this.scene.add(this.blocks);
     this.listenerY = 1.7;
     this.marker.position.set(0, 0, 0);
     this.marker.scale.set(1, 1, 1);
     this.clearEchoes();
     this.invalidate();
+  }
+
+  private buildBlocks(place: PlaceData): THREE.Mesh | null {
+    const pos: number[] = [];
+    const nor: number[] = [];
+    const gz = place.groundZ;
+    for (const b of place.blocks) {
+      const r = b.ring;
+      const n = r.length / 2;
+      if (n < 3) continue;
+      // orientation: walls face outward
+      let area = 0;
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n;
+        area += r[i * 2] * r[j * 2 + 1] - r[j * 2] * r[i * 2 + 1];
+      }
+      const ccw = area > 0; // in east/north coordinates
+      const y0 = b.base - gz - 1.5;
+      const y1 = b.top - gz;
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n;
+        const ax = r[i * 2];
+        const az = -r[i * 2 + 1];
+        const bx = r[j * 2];
+        const bz = -r[j * 2 + 1];
+        let nx = bz - az;
+        let nz = -(bx - ax);
+        const len = Math.hypot(nx, nz) || 1;
+        nx /= len;
+        nz /= len;
+        if (!ccw) {
+          nx = -nx;
+          nz = -nz;
+        }
+        const quad = [ax, y0, az, bx, y0, bz, bx, y1, bz, ax, y0, az, bx, y1, bz, ax, y1, az];
+        pos.push(...quad);
+        for (let k = 0; k < 6; k++) nor.push(nx, 0, nz);
+      }
+      // roof
+      const contour = [];
+      for (let i = 0; i < n; i++) contour.push(new THREE.Vector2(r[i * 2], r[i * 2 + 1]));
+      const tris = THREE.ShapeUtils.triangulateShape(contour, []);
+      for (const t of tris) {
+        for (const k of t) {
+          pos.push(contour[k].x, y1, -contour[k].y);
+          nor.push(0, 1, 0);
+        }
+      }
+    }
+    if (!pos.length) return null;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array((pos.length / 3) * 2), 2));
+    const near = this.parts[0];
+    const g = place.levels[0].grid;
+    const uniforms: Record<string, THREE.IUniform> = {
+      uLight: near.uniforms.uLight,
+      uTime: near.uniforms.uTime,
+      uC: near.uniforms.uC,
+      uListener: near.uniforms.uListener,
+      uGlow: { value: near.glow },
+      uGrid: { value: new THREE.Vector4(g.ci, g.cj, g.cell, g.nx) },
+      uNy: { value: g.ny },
+      cPaper: near.uniforms.cPaper,
+      cShadow: near.uniforms.cShadow,
+      cInk: near.uniforms.cInk,
+      cBlue: near.uniforms.cBlue,
+      cRed: near.uniforms.cRed,
+      cSky: near.uniforms.cSky,
+      cLight: near.uniforms.cLight,
+      uFogNear: near.uniforms.uFogNear,
+      uFogFar: near.uniforms.uFogFar,
+    };
+    const mat = new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: BLOCK_FRAG, uniforms, side: THREE.DoubleSide });
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.frustumCulled = false;
+    return mesh;
   }
 
   private buildMesh(grid: PlaceData['levels'][0]['grid'], groundZ: number, maxSide: number, hole: number, h: { minH: number; maxH: number; contour: number }): Built {
@@ -343,6 +501,7 @@ export class TerrainScene {
       cBlue: { value: new THREE.Color() },
       cRed: { value: new THREE.Color() },
       cSky: { value: new THREE.Color() },
+      cLight: { value: new THREE.Color() },
       uContour: { value: h.contour },
       uMinH: { value: h.minH },
       uMaxH: { value: h.maxH },
@@ -599,6 +758,10 @@ export class TerrainScene {
       (p.mesh.material as THREE.Material).dispose();
       p.glow.dispose();
       p.vis.dispose();
+    }
+    if (this.blocks) {
+      this.blocks.geometry.dispose();
+      (this.blocks.material as THREE.Material).dispose();
     }
     this.clearEchoes();
     this.renderer.dispose();

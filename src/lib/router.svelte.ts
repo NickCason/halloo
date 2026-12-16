@@ -48,6 +48,10 @@ class Router {
       window.addEventListener('hashchange', () => (this.route = parse(location.hash)));
     }
   }
+  /** Change the address only (no navigation), e.g. after nudging the spot out of a building. */
+  quietly(r: Route) {
+    history.replaceState(null, '', hrefFor(r));
+  }
   go(r: Route, replace = false) {
     const href = hrefFor(r);
     if (replace) history.replaceState(null, '', href);

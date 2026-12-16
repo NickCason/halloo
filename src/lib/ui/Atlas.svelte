@@ -1,5 +1,6 @@
 <script lang="ts">
   import * as maplibregl from 'maplibre-gl';
+  import 'maplibre-gl/dist/maplibre-gl.css';
   import mapWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url';
 
   maplibregl.setWorkerUrl(mapWorkerUrl);
@@ -152,7 +153,7 @@
         style: mapStyle(),
         center: [8, 32],
         zoom: 1.4,
-        attributionControl: { compact: true },
+        attributionControl: false,
         maxPitch: 60,
       });
     } catch {
@@ -160,8 +161,10 @@
       return;
     }
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true, showZoom: false }), 'top-right');
+    map.addControl(new maplibregl.AttributionControl({ compact: true }), 'top-right');
     map.on('load', () => {
       if (!map) return;
+      mapEl.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show');
       map.addSource('answering', {
         type: 'geojson',
         data: {

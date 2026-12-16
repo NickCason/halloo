@@ -4,7 +4,6 @@ import '@fontsource/alegreya-sans/400.css';
 import '@fontsource/alegreya-sans/400-italic.css';
 import '@fontsource/alegreya-sans/500.css';
 import '@fontsource/alegreya-sans/700.css';
-import 'maplibre-gl/dist/maplibre-gl.css';
 import './app.css';
 import { mount } from 'svelte';
 import App from './App.svelte';

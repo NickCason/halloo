@@ -24,6 +24,12 @@ export interface PlaceData {
   groundZ: number;
   levels: LevelData[];
   peaks: { east: number; north: number; name: string; ele: number | null }[];
+  streets: { name: string; line: number[][] }[];
+  /** Fine grid heights without buildings (cities only), for drawing the ground. */
+  groundOnly: Float32Array | null;
+  blocks: { ring: Float32Array; base: number; top: number }[];
+  /** Set when the spot was inside a building and you were moved to the nearest open ground. */
+  moved: { metres: number } | null;
 }
 
 export interface ListenParams {
