@@ -138,9 +138,15 @@ self.onmessage = async (ev: MessageEvent<ToWorker>) => {
         const out = new Uint8Array(g.length);
         if (mx <= 0) return out;
         const floor = mx * 1e-6;
-        for (let i = 0; i < g.length; i++) {
-          const v = Math.min(g[i], mx);
-          if (v > floor) out[i] = Math.max(1, Math.min(255, Math.round(((10 * Math.log10(v / floor)) / 60) * 255)));
+        for (let j = 0; j < dims.ny; j++) {
+          const dn = (dims.cj - j) * dims.cell;
+          for (let i = 0; i < dims.nx; i++) {
+            const de = (i - dims.ci) * dims.cell;
+            if (de * de + dn * dn < r0 * r0) continue; // not an echo: no ink
+            const k = j * dims.nx + i;
+            const v = Math.min(g[k], mx);
+            if (v > floor) out[k] = Math.max(1, Math.min(255, Math.round(((10 * Math.log10(v / floor)) / 60) * 255)));
+          }
         }
         return out;
       });

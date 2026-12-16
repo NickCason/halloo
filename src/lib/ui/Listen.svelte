@@ -219,9 +219,12 @@
       envelope = makeEnvelope(r, r.events.filter((e) => e.t >= echoStart).sort((a, b) => b.levelDb - a.levelDb).slice(0, 8));
       scene?.setResult(r, r.listenerZ - p.groundZ);
       scene?.showEchoes(named.map((e) => ({ t: e.t, east: e.east, north: e.north, up: e.up })));
-      const far = named.filter((e) => e.distance > 150).sort((a, b) => b.levelDb - a.levelDb)[0];
-      const frameD = placeInfo?.structure ? 150 : far ? Math.max(380, Math.min(5200, far.distance * 1.05)) : 1400;
-      scene?.frame(h, frameD);
+      // frame the ground that answers: the spread of the louder echoes' distances
+      const dists = [...named].sort((a, b) => b.levelDb - a.levelDb).slice(0, 5).map((e) => e.distance).sort((a, b) => a - b);
+      const typical = dists.length ? dists[Math.floor(dists.length / 2)] : 0;
+      const frameD = placeInfo?.structure ? 150 : p.urban ? Math.max(380, Math.min(900, typical * 2.2)) : Math.max(600, Math.min(2600, typical * 0.7 + 400));
+      // terrain: look down over your shoulder into what answers; cities and wonders: a lower angle
+      scene?.frame(h, frameD, false, placeInfo?.structure || p.urban ? 21 : 32);
       phase = 'ready';
       warm(choice);
     } catch (e) {
@@ -590,7 +593,7 @@
       Map
     </a>
     <div class="place">
-      <h1>{title}</h1>
+      <h1 class:long={title.length > 22}>{title}</h1>
       <p class="num">{here.lat.toFixed(4)}°, {here.lon.toFixed(4)}°{#if result}, facing {compassPoint(facing)}{/if}</p>
     </div>
     <button class="more" onclick={() => (panelOpen = !panelOpen)} aria-expanded={panelOpen} disabled={!result}>Details</button>
@@ -688,6 +691,15 @@
         <button class="quiet" onclick={shareLink}>{copied ? 'Link copied' : 'Share this spot'}</button>
         <button class="quiet" onclick={saveSound} disabled={!lastRendered}>Save the last call</button>
       </div>
+      {#if placeInfo}
+        <h2 class="about-place">About {placeInfo.name}</h2>
+        <p class="story">{placeInfo.story}</p>
+        {#if placeInfo.sources.length}
+          <ul class="srcs">
+            {#each placeInfo.sources as src, i (i)}<li><a href={src.url} target="_blank" rel="noopener">{src.title}</a></li>{/each}
+          </ul>
+        {/if}
+      {/if}
       <dl class="facts">
         <dt>Speed of sound</dt><dd class="num">{result.c.toFixed(1)} m/s at 15 °C</dd>
         <dt>Ground in sight</dt><dd class="num">{result.stats.visibleAreaKm2.toFixed(2)} km²</dd>
@@ -749,10 +761,15 @@
     font-family: var(--serif);
     font-weight: 400;
     font-size: var(--s2);
-    line-height: 1.1;
-    white-space: nowrap;
+    line-height: 1.05;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
     overflow: hidden;
-    text-overflow: ellipsis;
+  }
+  .place h1.long {
+    font-size: var(--s1);
   }
   .place p {
     margin: 0.1rem 0 0;
@@ -1004,6 +1021,21 @@
     height: 1.2rem;
     margin-top: 0.15rem;
     accent-color: var(--blue);
+  }
+  .about-place {
+    margin-top: 1.4rem !important;
+  }
+  .story {
+    margin: 0.4rem 0;
+    font-size: 0.95rem;
+  }
+  .srcs {
+    margin: 0.4rem 0 0;
+    padding-left: 1rem;
+    font-size: var(--s-1);
+  }
+  .srcs a {
+    color: var(--ink-2);
   }
   .facts {
     display: grid;

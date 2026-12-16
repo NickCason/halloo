@@ -26,6 +26,7 @@
       <li>
         <h3>The land answers</h3>
         <p>Every patch of ground in sight that faces you returns some of the sound that reached it. A large, smooth face answers like a mirror: a crisp copy of your call, from the point where its surface squarely faces you. Rough or broken ground answers in a scatter that arrives smeared out, as a rumble. On the way out and back, the air absorbs the high notes. The echo from a cliff 2 km away crosses 4 km of air, which takes about 70 dB off a whistle but under 2 dB off a low hum: that is why distant echoes sound dull.</p>
+        <p>Built surfaces (stone stairs, facades) are summed as pressure, the way physical optics does it, so their answers keep their phase: the off-axis parts of a wall cancel out, and a row of steps answers as a train of clicks. Natural ground is summed as energy, because its roughness scrambles the phase.</p>
       </li>
       <li>
         <h3>Two ears</h3>
@@ -58,6 +59,7 @@
       <li>Air absorption must match the published tables of ISO 9613 at four temperatures and humidities.</li>
       <li>A narrow pillar must return less bass than a broad wall, as Fresnel diffraction predicts.</li>
       <li>A pyramid staircase of 91 steps must return a train of answers whose spacing widens as the steps climb, so its pitch falls. This is the bird-like chirp heard at the foot of El Castillo in Chichén Itzá.</li>
+      <li>Built from published dimensions and set into the ground at Chichén Itzá, Halloo’s El Castillo answers a clap with a pitch that falls from about 1,080 Hz to about 520 Hz within 0.15 s. Published models of the real staircase give a chirp from 1,310 down to 922 Hz (Lubman) and a perceived pitch falling from 796 to 471 Hz (Bilsen). Nobody told the engine about chirps: it falls out of the steps.</li>
     </ul>
   </section>
 
@@ -70,6 +72,7 @@
       <li><b>Still, even air.</b> Wind and layers of warm and cold air bend sound in reality. Halloo assumes calm air at 15 °C.</li>
       <li><b>Surfaces are estimates.</b> Their absorption and roughness come from typical values for rock, forest, grass, water and buildings, not from measurements of your spot. They set an echo's colour and strength, never its timing.</li>
       <li><b>Buildings are blocks.</b> Their heights come from OpenStreetMap and are sometimes guessed.</li>
+      <li><b>Forests can look like hills.</b> In places the elevation data records the tops of trees rather than the ground, and Halloo treats that canopy as solid.</li>
     </ul>
   </section>
 

@@ -645,6 +645,15 @@ export class TerrainScene {
     const back = new THREE.Vector3(-Math.sin(b), 0, Math.cos(b));
     const pitch = (pitchDeg * Math.PI) / 180;
     const pos = target.clone().add(back.multiplyScalar(distance * Math.cos(pitch))).add(new THREE.Vector3(0, distance * Math.sin(pitch), 0));
+    // never inside a hill: rise until the camera clears the ground under it and between it and you
+    const under = this.groundAt(pos.x, -pos.z);
+    if (under !== null && pos.y < under + 80) pos.y = under + 80;
+    for (let k = 0; k < 12; k++) {
+      const hi = this.highestBetween(pos, target);
+      const mid = (pos.y + target.y) / 2;
+      if (hi < mid - 10) break;
+      pos.y += Math.max(60, distance * 0.08);
+    }
     if (instant) {
       this.camera.position.copy(pos);
       this.controls.target.copy(target);
@@ -668,6 +677,39 @@ export class TerrainScene {
       if (k < 1) requestAnimationFrame(tick);
     };
     tick();
+  }
+
+  /** Ground height (relative to your ground) under a local point, or null outside the map. */
+  groundAt(east: number, north: number): number | null {
+    if (!this.place) return null;
+    for (const l of this.place.levels) {
+      const g = l.grid;
+      const fi = g.ci + east / g.cell;
+      const fj = g.cj - north / g.cell;
+      if (fi < 0 || fj < 0 || fi > g.nx - 2 || fj > g.ny - 2) continue;
+      const i0 = Math.floor(fi);
+      const j0 = Math.floor(fj);
+      const tx = fi - i0;
+      const ty = fj - j0;
+      const k = j0 * g.nx + i0;
+      const a = g.z[k];
+      const b = g.z[k + 1];
+      const c = g.z[k + g.nx];
+      const d = g.z[k + g.nx + 1];
+      return a + (b - a) * tx + (c - a) * ty + (a - b - c + d) * tx * ty - this.place.groundZ;
+    }
+    return null;
+  }
+
+  /** Highest ground along the way from a to b (sampled), relative to your ground. */
+  private highestBetween(a: THREE.Vector3, b: THREE.Vector3): number {
+    let hi = -Infinity;
+    for (let k = 0; k <= 24; k++) {
+      const p = a.clone().lerp(b, k / 24);
+      const h = this.groundAt(p.x, -p.z);
+      if (h !== null && h > hi) hi = h;
+    }
+    return hi;
   }
 
   /** Compass bearing the camera looks along (degrees). */
@@ -757,6 +799,11 @@ export class TerrainScene {
     if (this.disposed) return;
     this.raf = requestAnimationFrame(this.loop);
     const moving = this.controls.update();
+    const under = this.groundAt(this.camera.position.x, -this.camera.position.z);
+    if (under !== null && this.camera.position.y < under + 12) {
+      this.camera.position.y = under + 12;
+      this.needs = true;
+    }
     if (this.needs || this.animating || moving) {
       this.needs = false;
       // the marker keeps a readable size at any distance
