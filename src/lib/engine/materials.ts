@@ -23,6 +23,7 @@ export const Mat = {
   Sand: 7,
   Paved: 8,
   Mixed: 9,
+  Masonry: 10,
   Unknown: 255,
 } as const;
 export type MatId = (typeof Mat)[keyof typeof Mat];
@@ -39,6 +40,11 @@ export interface Material {
   glossy: number;
   /** RMS slope of those small faces (Beckmann roughness). */
   roughness: number;
+  /**
+   * Built, regular surfaces (dressed stone, facades) scatter with a definite phase: a row of
+   * steps answers as a train of clicks, not as hiss. Natural ground scatters at random.
+   */
+  coherent?: boolean;
 }
 
 export const MATERIALS: Record<number, Material> = {
@@ -90,6 +96,7 @@ export const MATERIALS: Record<number, Material> = {
     scattering: [0.05, 0.08, 0.12, 0.18, 0.25, 0.35, 0.45],
     glossy: 0.5,
     roughness: 0.25,
+    coherent: true,
   },
   [Mat.Sand]: {
     name: 'sand',
@@ -104,6 +111,14 @@ export const MATERIALS: Record<number, Material> = {
     scattering: [0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5],
     glossy: 0.4,
     roughness: 0.3,
+  },
+  [Mat.Masonry]: {
+    name: 'dressed stone',
+    absorption: [0.01, 0.01, 0.02, 0.02, 0.02, 0.03, 0.04],
+    scattering: [0.05, 0.07, 0.1, 0.15, 0.2, 0.3, 0.4],
+    glossy: 0.8,
+    roughness: 0.15,
+    coherent: true,
   },
   [Mat.Mixed]: {
     name: 'rock and scrub',
@@ -131,9 +146,11 @@ export function materialTables() {
   const diff = new Float32Array(256 * NB);
   const gloss = new Float32Array(256 * NB);
   const rough2 = new Float32Array(256).fill(0.25);
+  const coherent = new Uint8Array(256);
   for (const [idStr, m] of Object.entries(MATERIALS)) {
     const id = Number(idStr);
     rough2[id] = m.roughness * m.roughness;
+    coherent[id] = m.coherent ? 1 : 0;
     for (let b = 0; b < NB; b++) {
       const refl = 1 - m.absorption[b];
       spec[id * NB + b] = refl * (1 - m.scattering[b]);
@@ -141,5 +158,5 @@ export function materialTables() {
       gloss[id * NB + b] = refl * m.scattering[b] * m.glossy;
     }
   }
-  return { spec, diff, gloss, rough2 };
+  return { spec, diff, gloss, rough2, coherent };
 }

@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { airAbsorptionDbPerM, speedOfSound } from './air';
+import { MATERIALS } from './materials';
+import { synthesize } from './synth';
+import { biquadForward, lowpass } from './dsp';
 import { computeEchoes, mergeFields } from './echo';
 import { Mat } from './materials';
 import { stairScene, wallScene } from './testscenes';
@@ -85,7 +88,7 @@ describe('a narrow tall wall is quieter than an endless one at low frequency', (
     const wide = wallScene({ d: 150, height: 60, cell: 1, half: 300 });
     const narrow = wallScene({ d: 150, height: 60, cell: 1, half: 300, wallWidth: 6 });
     const run = (hf: ReturnType<typeof wallScene>) =>
-      computeEchoes({ ...base, levels: [{ hf, maxRange: 290, step: 0.5 }], maxRange: 290, forceMaterial: Mat.Building });
+      computeEchoes({ ...base, levels: [{ hf, maxRange: 290, step: 0.5 }], maxRange: 290, forceMaterial: Mat.Rock });
     const sum = (a: Float32Array) => a.reduce((s, v) => s + v, 0);
     const w = run(wide);
     const nr = run(narrow);
@@ -224,4 +227,84 @@ describe('a rough mirror returns what a mirror would', () => {
       expect(errDb).toBeLessThan(0.5);
     });
   }
+});
+
+describe('built surfaces sum as pressure (Kirchhoff)', () => {
+  // the derivative of the reflected-area-per-time, over 2 pi c, is the impulse response
+  const h = (f: ReturnType<typeof computeEchoes>) => {
+    const out = new Float64Array(f.kirL.length);
+    for (let i = 1; i < out.length; i++) out[i] = (0.5 * (f.kirL[i] + f.kirR[i]) - 0.5 * (f.kirL[i - 1] + f.kirR[i - 1])) / (2 * Math.PI * f.c * f.kirDt);
+    return out;
+  };
+  it('a facade answers with the image-source amplitude (within 0.5 dB)', () => {
+    const d = 120;
+    const hf = wallScene({ d, height: 120, cell: 0.5, half: 250 });
+    const f = computeEchoes({ ...base, listenerHeight: 30, levels: [{ hf, maxRange: 240, step: 0.5 }], maxRange: 240, forceMaterial: Mat.Building });
+    const hh = h(f);
+    const t0 = (2 * d) / f.c;
+    let area = 0;
+    for (let i = Math.floor((t0 - 0.003) / f.kirDt); i < Math.ceil((t0 + 0.003) / f.kirDt); i++) area += hh[i];
+    const m = MATERIALS[Mat.Building];
+    const expected = Math.sqrt((1 - m.absorption[3]) * (1 - m.scattering[3])) / (2 * d);
+    expect(Math.abs(20 * Math.log10(area / expected))).toBeLessThan(0.5);
+  });
+  it('a narrow pillar loses its bass, as Fresnel says (physical optics)', () => {
+    const wide = wallScene({ d: 150, height: 60, cell: 0.5, half: 260 });
+    const narrow = wallScene({ d: 150, height: 60, cell: 0.5, half: 260, wallWidth: 4 });
+    const lowEnergy = (hf: ReturnType<typeof wallScene>) => {
+      const f = computeEchoes({ ...base, listenerHeight: 30, levels: [{ hf, maxRange: 250, step: 0.5 }], maxRange: 250, forceMaterial: Mat.Building });
+      // only the wall's answer: 15 ms either side of 2d/c (the ground has its own echoes)
+      const t0 = (2 * Math.hypot(150, 0)) / f.c;
+      const all = h(f);
+      const a = Math.floor((t0 - 0.015) / f.kirDt);
+      const x = Float32Array.from(all.subarray(a, Math.floor((t0 + 0.015) / f.kirDt)));
+      biquadForward(x, lowpass(150, 24000));
+      biquadForward(x, lowpass(150, 24000));
+      return x.reduce((s, v) => s + v * v, 0);
+    };
+    expect(lowEnergy(narrow)).toBeLessThan(lowEnergy(wide) * 0.25);
+  });
+  it('El Castillo-style stairs in dressed stone answer as a click train whose pitch falls', () => {
+    const d = 10;
+    const ear = 1.6;
+    const rise = 0.262;
+    const tread = 0.262;
+    const hf = stairScene({ d, steps: 91, rise, tread, width: 8.5, cell: 0.05, half: 50 });
+    const f = computeEchoes({ ...base, listenerHeight: ear, levels: [{ hf, maxRange: 48, step: 0.05 }], maxRange: 48, minRange: 4, rays: 8192, forceMaterial: Mat.Masonry });
+    const fs = 48000;
+    const ir = synthesize(f, fs, 7, 0.03);
+    const x = new Float32Array(ir.left.length);
+    for (let i = 0; i < x.length; i++) x[i] = ir.left[i] + ir.right[i];
+    const rk = (k: number) => Math.hypot(d + (k - 1) * tread, (k - 0.5) * rise - ear);
+    const expPeriod = (t0: number, t1: number) => {
+      const ps: number[] = [];
+      for (let k = 1; k < 91; k++) {
+        const tk = (2 * rk(k)) / f.c;
+        if (tk >= t0 && tk < t1) ps.push((2 * (rk(k + 1) - rk(k))) / f.c);
+      }
+      return ps.reduce((a, b) => a + b, 0) / ps.length;
+    };
+    const period = (t0: number, t1: number) => {
+      const a = Math.floor(t0 * fs);
+      const b = Math.floor(t1 * fs);
+      let best = -Infinity;
+      let bestLag = 0;
+      for (let lag = Math.floor(fs / 1100); lag < Math.floor(fs / 330); lag++) {
+        let s = 0;
+        for (let i = a; i < b - lag; i++) s += x[i] * x[i + lag];
+        if (s > best) {
+          best = s;
+          bestLag = lag;
+        }
+      }
+      return bestLag / fs;
+    };
+    const tStart = (2 * rk(1)) / f.c;
+    // each riser answers first from its nearest edge, so allow a few percent against mid-riser geometry
+    const early = period(tStart + 0.012, tStart + 0.037);
+    const late = period(tStart + 0.09, tStart + 0.14);
+    expect(Math.abs(early / expPeriod(tStart + 0.012, tStart + 0.037) - 1)).toBeLessThan(0.1);
+    expect(Math.abs(late / expPeriod(tStart + 0.09, tStart + 0.14) - 1)).toBeLessThan(0.08);
+    expect(late).toBeGreaterThan(early * 1.08);
+  });
 });

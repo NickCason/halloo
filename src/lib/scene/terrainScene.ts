@@ -111,8 +111,8 @@ const FRAG = /* glsl */ `
       col = mix(col, cRed, clamp(g * (reached * 0.5 + heard * 0.5), 0.0, 0.92));
     } else if (uHasResult > 0.5) {
       // at rest, show where the answers come from, quietly
-      float g = smoothstep(0.45, 0.95, texture2D(uGlow, vUv).r);
-      col = mix(col, cRed, g * 0.4);
+      float g = smoothstep(0.62, 0.98, texture2D(uGlow, vUv).r);
+      col = mix(col, cRed, g * 0.3);
     }
     // aerial perspective: far ground fades toward the sky
     float fog = smoothstep(uFogNear, uFogFar, distance(vPos, cameraPosition));
@@ -227,6 +227,7 @@ export class TerrainScene {
     this.controls.addEventListener('change', () => this.invalidate());
     this.scene.background = color(palette.sky);
     this.marker = this.makeMarker();
+    this.marker.visible = false;
     this.scene.add(this.marker);
     this.echoLines = new THREE.Group();
     this.scene.add(this.echoLines);
@@ -349,6 +350,7 @@ export class TerrainScene {
     this.listenerY = 1.7;
     this.marker.position.set(0, 0, 0);
     this.marker.scale.set(1, 1, 1);
+    this.marker.visible = true;
     this.clearEchoes();
     this.invalidate();
   }

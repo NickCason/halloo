@@ -71,9 +71,9 @@ export class EnginePool {
     this.pending.clear();
   }
 
-  async build(lat: number, lon: number, onProgress?: (p: Progress) => void): Promise<PlaceData> {
+  async build(lat: number, lon: number, onProgress?: (p: Progress) => void, structure: import('../engine/structures').Structure | null = null): Promise<PlaceData> {
     const [w] = this.ensure();
-    const m = await this.call(w, { type: 'build', lat, lon }, [], (stage, frac) => onProgress?.({ stage, frac: 0.3 * frac }));
+    const m = await this.call(w, { type: 'build', lat, lon, structure }, [], (stage, frac) => onProgress?.({ stage, frac: 0.3 * frac }));
     if (m.type !== 'built') throw new Error('unexpected reply');
     return m.place;
   }
@@ -109,11 +109,11 @@ export class EnginePool {
     onProgress?.({ stage: 'sound', frac: 0.92 });
     const transfer: Transferable[] = [];
     for (const f of fields) {
-      for (const a of [...f.specL, ...f.specR, ...f.specTL, ...f.specTR, ...f.diffL, ...f.diffR, ...f.glow, ...f.visible]) transfer.push(a.buffer as ArrayBuffer);
+      for (const a of [...f.specL, ...f.specR, ...f.specTL, ...f.specTR, ...f.diffL, ...f.diffR, f.kirL, f.kirR, ...f.glow, ...f.visible]) transfer.push(a.buffer as ArrayBuffer);
       transfer.push(f.grid.evE.buffer as ArrayBuffer, f.grid.evS.buffer as ArrayBuffer, f.grid.evMax.buffer as ArrayBuffer, f.grid.evPos.buffer as ArrayBuffer, f.vista.buffer as ArrayBuffer);
     }
     const dims = place.levels.map((l) => ({ nx: l.grid.nx, ny: l.grid.ny, ci: l.grid.ci, cj: l.grid.cj, cell: l.grid.cell }));
-    const m = await this.call(ws[0], { type: 'finish', parts: fields, sampleRate, seed: 1, dims }, transfer);
+    const m = await this.call(ws[0], { type: 'finish', parts: fields, sampleRate, seed: 1, echoStart: params.echoStart, dims }, transfer);
     if (m.type !== 'done') throw new Error('unexpected reply');
     onProgress?.({ stage: 'sound', frac: 1 });
     return m.result;

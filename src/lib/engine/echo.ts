@@ -51,6 +51,8 @@ export interface EchoInput {
   rayEnd?: number;
   /** Called every 128 rays with the fraction of this call's rays done. */
   onProgress?: (frac: number) => void;
+  /** Returns earlier than this (s) fuse with the call and are not listed as echoes. */
+  echoStart?: number;
   /** Replace every surface's per-band reflection split (tests). */
   testSurface?: { spec: number; diff: number; gloss: number; roughness: number };
 }
@@ -87,6 +89,17 @@ export interface EchoField {
   diffDt: number;
   diffL: Float32Array[];
   diffR: Float32Array[];
+  /**
+   * Built surfaces, summed as pressure (time-domain Kirchhoff, physical optics): reflected
+   * area per time bin, weighted by cos(incidence)/r^2. Its time derivative / (2 pi c) is the
+   * impulse response. Unlike energy, amplitude cancels: off-axis parts of a wall vanish and
+   * a row of steps answers as a train of clicks.
+   */
+  kirDt: number;
+  kirL: Float32Array;
+  kirR: Float32Array;
+  /** Air absorption per band (dB per metre), for the Kirchhoff part's synthesis. */
+  airA: number[];
   events: EchoEvent[];
   /** Per level: summed 1 kHz return per grid sample (for drawing). */
   glow: Float32Array[];
@@ -164,6 +177,10 @@ export function computeEchoes(inp: EchoInput): EchoField {
   const diffLen = Math.ceil(tMax / diffDt) + 3;
   const diffL = BANDS.map(() => new Float32Array(diffLen));
   const diffR = BANDS.map(() => new Float32Array(diffLen));
+  const kirDt = 1 / 24000;
+  const kirLen = Math.ceil(Math.min(tMax, 8) / kirDt) + 4;
+  const kirL = new Float32Array(kirLen);
+  const kirR = new Float32Array(kirLen);
 
   // ---- air: round-trip gain per band for each metre of one-way range ------------------
   const airN = Math.ceil(rCap) + 2;
@@ -189,7 +206,7 @@ export function computeEchoes(inp: EchoInput): EchoField {
   const rightE = Math.cos(inp.heading);
   const rightN = -Math.sin(inp.heading);
 
-  const { spec: specTab, diff: diffTab, gloss: glossTab, rough2: roughTab } = materialTables();
+  const { spec: specTab, diff: diffTab, gloss: glossTab, rough2: roughTab, coherent: coherentTab } = materialTables();
   if (inp.testSurface) {
     const t = inp.testSurface;
     for (let b = 0; b < NB; b++) {
@@ -244,11 +261,19 @@ export function computeEchoes(inp: EchoInput): EchoField {
     o[1] += w * (gxv * de + gyv * dn);
     o[2] += w * (gxv * te + gyv * tn);
   };
+  // The level for a point: the finest whose range covers it and whose grid contains it (a
+  // wonder's fine grid may be a rectangle around it, not a square around you).
+  const levelAt = (rho: number, e: number, n: number): number => {
+    for (let li = 0; li < levels.length; li++) {
+      if (rho >= levels[li].maxRange && li < levels.length - 1) continue;
+      if (levels[li].hf.contains(e, n)) return li;
+    }
+    return -1;
+  };
   const sampleAt = (rho: number, e: number, n: number, de: number, dn: number, te: number, tn: number, out: Float64Array, withSlopes = true): number => {
-    let li = 0;
-    while (li < levels.length - 1 && rho >= levels[li].maxRange) li++;
+    const li = levelAt(rho, e, n);
+    if (li < 0) return -1;
     const lv = levels[li];
-    if (!lv.hf.contains(e, n)) return -1;
     out[0] = lv.hf.height(e, n);
     out[1] = 0;
     out[2] = 0;
@@ -291,8 +316,8 @@ export function computeEchoes(inp: EchoInput): EchoField {
     let rhoV = 0;
     let zV = groundAtYou;
     for (;;) {
-      let li = 0;
-      while (li < levels.length - 1 && rhoV >= levels[li].maxRange) li++;
+      let li = levelAt(rhoV + 1e-6, rhoV * de, rhoV * dn);
+      if (li < 0) break;
       const g = levels[li].hf;
       // next vertex: one step on, or the next grid line of this level, whichever is nearer,
       // so that no segment straddles two cells of the bilinear surface
@@ -327,6 +352,8 @@ export function computeEchoes(inp: EchoInput): EchoField {
       let nlen = 1;
       let mo = 0;
       let m2r = 0.25;
+      let coh = 0;
+      let cohAmp = 0; // pressure reflection of the coherent (unscattered) part, mid band
       for (let m = 0; m < M; m++) {
         const f = (m + 0.5) / M;
         const rho = rhoV + f * step;
@@ -362,6 +389,10 @@ export function computeEchoes(inp: EchoInput): EchoField {
             else if (slopeT > 1.0) mat = Mat.Mixed;
           }
           mo = mat * NB;
+          coh = coherentTab[mat];
+          if (coh) {
+            cohAmp = Math.sqrt(Math.max(0, specTab[mo + 3]));
+          }
           // Elevation data smooths cliffs: a 50-degree slope in the grid is, on the ground, a
           // stack of near-vertical faces and ledges. Steep ground therefore carries rougher facets.
           const steepK = slopeT <= 0.47 ? 0 : slopeT >= 1.43 ? 1 : (slopeT - 0.47) / 0.96;
@@ -386,6 +417,16 @@ export function computeEchoes(inp: EchoInput): EchoField {
         const t = (2 * r) / c;
         const tR = t - itd * 0.5;
         const tL = t + itd * 0.5;
+        if (coh && t < 8) {
+          // Kirchhoff: this piece's reflected area, spread over the delays it spans
+          const dr = Math.abs((rho * subStep + (z - zL) * (dz / M)) / r);
+          const span = (2 * dr) / c;
+          const w = (cohAmp * cosA * dS) / r2;
+          const gL = Math.sqrt(gainL[3 * 181 + gOff]);
+          const gR = Math.sqrt(gainR[3 * 181 + gOff]);
+          addBox(kirL, kirDt, tL - span / 2, tL + span / 2, w * gL);
+          addBox(kirR, kirDt, tR - span / 2, tR + span / 2, w * gR);
+        }
 
         // scattered return: an even (Lambert) part, plus a rough-mirror lobe (Beckmann
         // microfacets, Cook-Torrance with the masking term taken as one). Over a large face the
@@ -425,12 +466,16 @@ export function computeEchoes(inp: EchoInput): EchoField {
         for (let b = 0; b < NB; b++) {
           const vd = ed[b];
           if (vd > 0) {
+            // scattered at random: hiss-like, in the energy model (built surfaces too, for their rough share)
             splat(diffL[b], tL / diffDt, vd * gainL[b * 181 + gOff]);
             splat(diffR[b], tR / diffDt, vd * gainR[b * 181 + gOff]);
             loudD += vd * LOUD[b];
           }
           const vs = es[b];
-          if (vs > 0) {
+          if (vs > 0 && coh && t < 8) {
+            // built surfaces: the mirror part is already in the Kirchhoff sum; count it for the picture only
+            loudS += vs * LOUD[b];
+          } else if (vs > 0) {
             const dt = specDt[b];
             const gl = vs * gainL[b * 181 + gOff];
             const gr = vs * gainR[b * 181 + gOff];
@@ -482,7 +527,7 @@ export function computeEchoes(inp: EchoInput): EchoField {
     }
   }
 
-  const events = pickEvents(evE, evS, evPos, evLen, c);
+  const events = pickEvents(evE, evS, evPos, evLen, c, inp.echoStart ?? 0.12);
   return {
     c,
     tMax,
@@ -497,6 +542,10 @@ export function computeEchoes(inp: EchoInput): EchoField {
     diffDt,
     diffL,
     diffR,
+    kirDt,
+    kirL,
+    kirR,
+    airA,
     events,
     glow,
     visible,
@@ -513,6 +562,29 @@ export function computeEchoes(inp: EchoInput): EchoField {
   };
 }
 
+/** Spread weight w evenly over [ta, tb] (seconds) into bins of width dt. */
+function addBox(arr: Float32Array, dt: number, ta: number, tb: number, w: number): void {
+  const a = ta / dt;
+  const b = tb / dt;
+  if (b - a < 1) {
+    const mid = (a + b) / 2;
+    const i = Math.floor(mid);
+    if (i < 0 || i + 1 >= arr.length) return;
+    const f = mid - i;
+    arr[i] += w * (1 - f);
+    arr[i + 1] += w * f;
+    return;
+  }
+  const per = w / (b - a);
+  const i0 = Math.max(0, Math.floor(a));
+  const i1 = Math.min(arr.length - 1, Math.floor(b));
+  for (let i = i0; i <= i1; i++) {
+    const lo = Math.max(a, i);
+    const hi = Math.min(b, i + 1);
+    if (hi > lo) arr[i] += per * (hi - lo);
+  }
+}
+
 function splat(arr: Float32Array, pos: number, v: number): void {
   const i = pos | 0;
   if (i < 0 || i + 1 >= arr.length) return;
@@ -525,7 +597,7 @@ function splat(arr: Float32Array, pos: number, v: number): void {
  * Turn the time x bearing grid into a short list of distinct echoes: peaks in time that stand
  * out from their neighbourhood, each tagged with the bearing and the ground that sent it back.
  */
-function pickEvents(evE: Float32Array, evS: Float32Array, evPos: Float32Array, evLen: number, c: number): EchoEvent[] {
+function pickEvents(evE: Float32Array, evS: Float32Array, evPos: Float32Array, evLen: number, c: number, echoStart = 0.12): EchoEvent[] {
   const tot = new Float64Array(evLen);
   const spec = new Float64Array(evLen);
   for (let i = 0; i < evLen; i++) {
@@ -544,7 +616,7 @@ function pickEvents(evE: Float32Array, evS: Float32Array, evPos: Float32Array, e
     sm[i] = 0.25 * (tot[i - 1] ?? 0) + 0.5 * tot[i] + 0.25 * (tot[i + 1] ?? 0);
   }
   // returns inside the first 120 ms fuse with the call itself: they colour it, but they are not echoes
-  const first = Math.ceil(0.12 / EV_DT);
+  const first = Math.ceil(echoStart / EV_DT);
   let peak = 0;
   for (let i = first; i < evLen; i++) if (sm[i] > peak) peak = sm[i];
   if (peak <= 0) return [];
@@ -583,6 +655,18 @@ function pickEvents(evE: Float32Array, evS: Float32Array, evPos: Float32Array, e
       if (cands.length >= 6) break;
       if (cands.every((c) => Math.abs(c.i - r.i) * EV_DT > 0.4)) cands.push(r);
     }
+  }
+  if (cands.length === 0) {
+    // one smooth answer with no distinct peaks (a staircase's chirp, a near wall): name its loudest moment
+    let bi = -1;
+    let bv = 0;
+    for (let i = first; i < evLen; i++) {
+      if (sm[i] > bv) {
+        bv = sm[i];
+        bi = i;
+      }
+    }
+    if (bi >= 0) cands.push({ i: bi, v: bv });
   }
   cands.sort((a, b) => b.v - a.v);
   const out: EchoEvent[] = [];
@@ -627,7 +711,7 @@ function pickEvents(evE: Float32Array, evS: Float32Array, evPos: Float32Array, e
 }
 
 /** Sum partial results (disjoint ray ranges of the same place and settings) into one field. */
-export function mergeFields(parts: EchoField[]): EchoField {
+export function mergeFields(parts: EchoField[], echoStart = 0.12): EchoField {
   const [first, ...rest] = parts;
   const addInto = (a: Float32Array, b: Float32Array) => {
     for (let i = 0; i < a.length; i++) a[i] += b[i];
@@ -641,6 +725,8 @@ export function mergeFields(parts: EchoField[]): EchoField {
       addInto(first.diffL[b], p.diffL[b]);
       addInto(first.diffR[b], p.diffR[b]);
     }
+    addInto(first.kirL, p.kirL);
+    addInto(first.kirR, p.kirR);
     for (let l = 0; l < first.glow.length; l++) {
       addInto(first.glow[l], p.glow[l]);
       const v = first.visible[l];
@@ -667,6 +753,6 @@ export function mergeFields(parts: EchoField[]): EchoField {
     first.stats.ms = Math.max(first.stats.ms, p.stats.ms);
   }
   const g = first.grid;
-  first.events = pickEvents(g.evE, g.evS, g.evPos, g.evLen, first.c);
+  first.events = pickEvents(g.evE, g.evS, g.evPos, g.evLen, first.c, echoStart);
   return first;
 }

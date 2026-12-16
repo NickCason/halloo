@@ -29,9 +29,9 @@ export const CROSSOVERS = BANDS.slice(0, -1).map((f) => f * Math.SQRT2);
 export const ECHO_THRESHOLD_S = 0.12;
 
 /** Time after which nothing within `floorDb` of the strongest echo arrives. */
-export function lastUsefulTime(f: EchoField, floorDb = -65): number {
+export function lastUsefulTime(f: EchoField, floorDb = -65, echoStart = ECHO_THRESHOLD_S): number {
   let peak = 0;
-  const minI = (dt: number) => Math.floor(ECHO_THRESHOLD_S / dt);
+  const minI = (dt: number) => Math.floor(echoStart / dt);
   for (let b = 0; b < NB; b++) {
     for (const arr of [f.specL[b], f.specR[b]]) for (let i = minI(f.specDt[b]); i < arr.length; i++) if (arr[i] > peak) peak = arr[i];
     // diffuse bins are 2 ms wide; compare like with like per 2 ms
@@ -69,8 +69,8 @@ function place(buf: Float64Array, pos: number, a: number): void {
 const FRAME = 1024;
 const HOP = 256;
 
-export function synthesize(f: EchoField, sampleRate: number, seed = 1): ImpulseResponse {
-  const tEnd = Math.min(f.tMax, lastUsefulTime(f) + 0.3);
+export function synthesize(f: EchoField, sampleRate: number, seed = 1, echoStart = ECHO_THRESHOLD_S): ImpulseResponse {
+  const tEnd = Math.min(f.tMax, lastUsefulTime(f, -65, echoStart) + 0.3);
   const n = Math.max(FRAME, Math.ceil(tEnd * sampleRate) + FRAME);
   const left = new Float32Array(n);
   const right = new Float32Array(n);
@@ -151,6 +151,46 @@ export function synthesize(f: EchoField, sampleRate: number, seed = 1): ImpulseR
     }
   }
 
+  // ---- built surfaces: the Kirchhoff pressure sum ------------------------------------------
+  // h = (1 / 2 pi c) d/dt (reflected area per time); each band then loses what the air takes
+  // over its round trip, which grows with arrival time.
+  for (const [kir, out] of [
+    [f.kirL, left],
+    [f.kirR, right],
+  ] as const) {
+    let first = -1;
+    let last = -1;
+    for (let i = 0; i < kir.length; i++) {
+      if (kir[i] !== 0) {
+        if (first < 0) first = i;
+        last = i;
+      }
+    }
+    if (first < 0) continue;
+    const kdt = f.kirDt;
+    const s0 = Math.max(0, Math.floor((first - 2) * kdt * sampleRate) - Math.ceil(0.02 * sampleRate));
+    const s1 = Math.min(n, Math.ceil((last + 2) * kdt * sampleRate) + Math.ceil(0.03 * sampleRate));
+    if (s1 <= s0) continue;
+    const base = new Float64Array(s1 - s0);
+    const k = 1 / (2 * Math.PI * f.c * kdt);
+    for (let i = Math.max(1, first); i <= last + 1 && i < kir.length; i++) {
+      const hval = (kir[i] - kir[i - 1]) * k;
+      if (hval !== 0) place(base, i * kdt * sampleRate - s0, hval);
+    }
+    const tmp = new Float64Array(base.length);
+    for (let b = 0; b < NB; b++) {
+      if (BANDS[b] / Math.SQRT2 >= nyquist) continue;
+      tmp.set(base);
+      if (b > 0) filtfilt(tmp, highpass(CROSSOVERS[b - 1], sampleRate));
+      if (b < NB - 1 && CROSSOVERS[b] < nyquist * 0.98) filtfilt(tmp, lowpass(CROSSOVERS[b], sampleRate));
+      const a = f.airA[b];
+      for (let q = 0; q < tmp.length; q++) {
+        const tau = (s0 + q) / sampleRate;
+        out[s0 + q] += tmp[q] * Math.pow(10, (-a * f.c * tau) / 20);
+      }
+    }
+  }
+
   // ---- diffuse part: frequency-domain noise with a smooth spectral envelope ----------------
   const win = new Float64Array(FRAME);
   for (let k = 0; k < FRAME; k++) win[k] = 0.5 - 0.5 * Math.cos((2 * Math.PI * k) / FRAME);
@@ -217,7 +257,7 @@ export function synthesize(f: EchoField, sampleRate: number, seed = 1): ImpulseR
 
   // trim to what is worth playing
   let peak = 0;
-  const e0 = Math.floor(ECHO_THRESHOLD_S * sampleRate);
+  const e0 = Math.floor(echoStart * sampleRate);
   for (let i = e0; i < n; i++) peak = Math.max(peak, Math.abs(left[i]), Math.abs(right[i]));
   const thr = peak * 5.6e-4; // -65 dB of the strongest echo
   let useful = n;

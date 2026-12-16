@@ -2,7 +2,7 @@
 import { computeEchoes, mergeFields, type EchoField } from '../engine/echo';
 import { Heightfield } from '../engine/heightfield';
 import { buildPlace, openGroundNear } from '../engine/place';
-import { synthesize, ECHO_THRESHOLD_S } from '../engine/synth';
+import { synthesize } from '../engine/synth';
 import { OFM_TILEJSON } from '../engine/vectors';
 import type { FieldData, FromWorker, GridData, PlaceData, ResultData, ToWorker } from './protocol';
 
@@ -49,7 +49,7 @@ function fieldToData(f: EchoField): FieldData {
 
 function fieldTransfers(f: FieldData): Transferable[] {
   const t: ArrayBuffer[] = [];
-  for (const a of [...f.specL, ...f.specR, ...f.specTL, ...f.specTR, ...f.diffL, ...f.diffR, ...f.glow, ...f.visible]) t.push(a.buffer as ArrayBuffer);
+  for (const a of [...f.specL, ...f.specR, ...f.specTL, ...f.specTR, ...f.diffL, ...f.diffR, f.kirL, f.kirR, ...f.glow, ...f.visible]) t.push(a.buffer as ArrayBuffer);
   t.push(f.grid.evE.buffer as ArrayBuffer, f.grid.evS.buffer as ArrayBuffer, f.grid.evMax.buffer as ArrayBuffer, f.grid.evPos.buffer as ArrayBuffer, f.vista.buffer as ArrayBuffer);
   return t;
 }
@@ -67,11 +67,12 @@ self.onmessage = async (ev: MessageEvent<ToWorker>) => {
           lon,
           fetcher,
           vectorTemplate: tmpl,
+          structure: msg.structure,
           onProgress: (stage, frac) => post({ type: 'progress', id: msg.id, stage: stage === 'map' ? 'map' : 'terrain', frac }),
         });
       let place = await build();
       let moved: { metres: number } | null = null;
-      const open = openGroundNear(place);
+      const open = msg.structure ? null : openGroundNear(place);
       if (open) {
         // step out of the building onto the street (the tiles are cached, so this is quick)
         lat += open.north / 111320;
@@ -108,25 +109,28 @@ self.onmessage = async (ev: MessageEvent<ToWorker>) => {
         pressureKpa: params.pressureKpa,
         rayStart: msg.rayStart,
         rayEnd: msg.rayEnd,
+        echoStart: params.echoStart,
         onProgress: (frac) => post({ type: 'progress', id: msg.id, stage: 'rays', frac }),
       });
       const data = fieldToData(field);
       post({ type: 'partial', id: msg.id, field: data }, fieldTransfers(data));
     } else if (msg.type === 'finish') {
       const t0 = performance.now();
-      const merged = mergeFields(msg.parts as unknown as EchoField[]);
+      const merged = mergeFields(msg.parts as unknown as EchoField[], msg.echoStart);
       post({ type: 'progress', id: msg.id, stage: 'sound', frac: 0.2 });
-      const ir = synthesize(merged, msg.sampleRate, msg.seed);
+      const ir = synthesize(merged, msg.sampleRate, msg.seed, msg.echoStart);
       // glow: log loudness to 0..255, 60 dB of range below the loudest answering patch
       const glow = merged.glow.map((g, li) => {
         const dims = msg.dims[li];
-        // normalise to the strongest answering ground beyond 120 m (the ground at your feet is not an echo)
+        // normalise to the strongest answering ground beyond where echoes begin (the ground at your
+        // feet is not an echo)
+        const r0 = (merged.c * msg.echoStart) / 2 + 10;
         let mx = 0;
         for (let j = 0; j < dims.ny; j++) {
           const dn = (dims.cj - j) * dims.cell;
           for (let i = 0; i < dims.nx; i++) {
             const de = (i - dims.ci) * dims.cell;
-            if (de * de + dn * dn < 14400) continue;
+            if (de * de + dn * dn < r0 * r0) continue;
             const v = g[j * dims.nx + i];
             if (v > mx) mx = v;
           }
@@ -143,7 +147,7 @@ self.onmessage = async (ev: MessageEvent<ToWorker>) => {
       const AZ = merged.grid.evE.length / merged.grid.evLen;
       const azimuth = new Float32Array(AZ);
       for (let i = Math.ceil(0.35 / 0.005); i < merged.grid.evLen; i++) for (let a = 0; a < AZ; a++) azimuth[a] += merged.grid.evE[i * AZ + a];
-      const peakDb = merged.events.filter((e) => e.t >= ECHO_THRESHOLD_S).reduce((m, e) => Math.max(m, e.levelDb), -200);
+      const peakDb = merged.events.filter((e) => e.t >= msg.echoStart).reduce((m, e) => Math.max(m, e.levelDb), -200);
       const result: ResultData = {
         c: merged.c,
         tMax: merged.tMax,

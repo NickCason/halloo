@@ -44,14 +44,16 @@
     g.fillStyle = css('--ink-2');
     g.font = '11px "Alegreya Sans", sans-serif';
     g.lineWidth = 1;
-    const stepS = span > 40 ? 10 : span > 16 ? 5 : span > 6 ? 2 : 1;
-    for (let s = 0; s <= span; s += stepS) {
+    const stepS = span > 40 ? 10 : span > 16 ? 5 : span > 6 ? 2 : span > 1.5 ? 1 : span > 0.6 ? 0.2 : 0.1;
+    for (let k = 0; k * stepS <= span + 1e-9; k++) {
+      const s = k * stepS;
       const xx = Math.round(x(s)) + 0.5;
       g.beginPath();
       g.moveTo(xx, 0);
       g.lineTo(xx, base);
       g.stroke();
-      g.fillText(`${s} s`, Math.min(xx + 3, w - 22), h - 3);
+      const label = stepS < 1 ? `${s.toFixed(1)} s` : `${s} s`;
+      g.fillText(label, Math.min(xx + 3, w - 30), h - 3);
     }
     // envelope
     if (envelope) {

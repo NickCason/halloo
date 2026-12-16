@@ -42,6 +42,8 @@ export interface ListenParams {
   rays: number;
   maxRange: number;
   minRange: number;
+  /** Returns earlier than this (s) fuse with the call itself. */
+  echoStart: number;
 }
 
 export interface FieldData {
@@ -58,6 +60,10 @@ export interface FieldData {
   diffDt: number;
   diffL: Float32Array[];
   diffR: Float32Array[];
+  kirDt: number;
+  kirL: Float32Array;
+  kirR: Float32Array;
+  airA: number[];
   events: EchoEvent[];
   glow: Float32Array[];
   visible: Uint8Array[];
@@ -86,9 +92,9 @@ export interface ResultData {
 }
 
 export type ToWorker =
-  | { type: 'build'; id: number; lat: number; lon: number }
+  | { type: 'build'; id: number; lat: number; lon: number; structure: import('../engine/structures').Structure | null }
   | { type: 'accumulate'; id: number; place: PlaceData; params: ListenParams; rayStart: number; rayEnd: number }
-  | { type: 'finish'; id: number; parts: FieldData[]; sampleRate: number; seed: number; dims: { nx: number; ny: number; ci: number; cj: number; cell: number }[] };
+  | { type: 'finish'; id: number; parts: FieldData[]; sampleRate: number; seed: number; echoStart: number; dims: { nx: number; ny: number; ci: number; cj: number; cell: number }[] };
 
 export type FromWorker =
   | { type: 'progress'; id: number; stage: 'map' | 'terrain' | 'rays' | 'sound'; frac: number }

@@ -49,7 +49,7 @@ export interface Rendered {
  * Your call, plus everything the land sends back.
  * echoBoostDb: how much to raise the echoes over their true level relative to the call.
  */
-export async function renderPerformance(call: Float32Array, ir: ImpulseData, echoBoostDb: number, dryDb = -6): Promise<Rendered> {
+export async function renderPerformance(call: Float32Array, ir: ImpulseData, echoBoostDb: number, dryDb = -6, echoStart = 0.12): Promise<Rendered> {
   const sr = ir.sampleRate;
   const len = call.length + ir.length + Math.ceil(0.2 * sr);
   const OAC = window.OfflineAudioContext ?? (window as unknown as { webkitOfflineAudioContext: typeof OfflineAudioContext }).webkitOfflineAudioContext;
@@ -59,7 +59,7 @@ export async function renderPerformance(call: Float32Array, ir: ImpulseData, ech
   // Raise only the echoes: returns inside the first 120 ms fuse with your own call and stay
   // at their true level, or the ground at your feet would drown everything.
   const boost = Math.pow(10, echoBoostDb / 20);
-  const edge = Math.round(0.12 * sr);
+  const edge = Math.round(echoStart * sr);
   const fade = Math.round(0.015 * sr);
   const shaped = [new Float32Array(ir.length), new Float32Array(ir.length)];
   for (const [k, src] of [ir.left, ir.right].entries()) {

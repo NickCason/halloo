@@ -38,7 +38,12 @@
   let phase = $state<Phase>('loading');
   let progress = $state<Progress>({ stage: 'map', frac: 0 });
   let errorMsg = $state('');
-  let choice = $state<Choice>(untrack(() => (SOURCES.some((s) => s.id === sound) || sound === 'voice' ? (sound as Choice) : 'hoo')));
+  let choice = $state<Choice>(
+    untrack(() => {
+      const wanted = sound ?? PLACES.find((p) => p.id === placeId)?.call ?? 'hoo';
+      return SOURCES.some((s) => s.id === wanted) || wanted === 'voice' ? (wanted as Choice) : 'hoo';
+    }),
+  );
   let boost = $state(true);
   let elapsed = $state(-1);
   let selected = $state<number | null>(null);
@@ -61,6 +66,8 @@
   const cache = new Map<string, Promise<Rendered>>();
 
   const placeInfo = $derived(PLACES.find((p) => p.id === placeId) ?? null);
+  // at a built wonder you stand right beside what answers; elsewhere the first 120 ms fuse with your call
+  const echoStart = $derived(placeInfo?.structure ? 0.035 : ECHO_THRESHOLD_S);
   let foundName = $state<string | null>(null);
   const title = $derived(placeInfo?.name ?? name ?? foundName ?? 'This spot');
   let dockH = $state(0);
@@ -78,17 +85,19 @@
       /* stays "This spot" */
     }
   }
-  const ENV_BIN = 0.02;
+  let ENV_BIN = $derived(placeInfo?.structure ? 0.002 : 0.02);
 
   // the echoes worth naming: distinct, after the call itself, loudest first (at most 8)
   const named = $derived.by(() => {
     if (!result) return [] as EchoEvent[];
-    return result.events.filter((e) => e.t >= ECHO_THRESHOLD_S).sort((a, b) => b.levelDb - a.levelDb).slice(0, 8).sort((a, b) => a.t - b.t);
+    return result.events.filter((e) => e.t >= Math.max(echoStart, placeInfo?.structure ? 0.035 : 0.15)).sort((a, b) => b.levelDb - a.levelDb).slice(0, 8).sort((a, b) => a.t - b.t);
   });
   const span = $derived.by(() => {
     if (!result) return 4;
     const last = named.length ? named[named.length - 1].t : 0;
     const irT = result.ir.length / result.ir.sampleRate;
+    // a wonder's answer lasts a fraction of a second: show it at that scale
+    if (placeInfo?.structure) return Math.max(0.4, Math.min(irT, last + 0.25));
     return Math.max(3, Math.min(irT, Math.max(last + 1.5, 3)));
   });
   const boostDb = $derived(result && named.length ? Math.max(0, Math.min(75, -12 - result.peakDb)) : 40);
@@ -136,9 +145,12 @@
       }
       return street ? `Facades along ${street}` : 'Facades';
     }
+    if (dist < 200) return e.specularShare > 0.5 ? 'Rocks close by' : 'Ground close by';
     let best: string | null = null;
     let bestD = Infinity;
     for (const p of place.peaks) {
+      // a peak you are standing on does not name what answers you
+      if (Math.hypot(p.east, p.north) < 400) continue;
       const d = Math.hypot(p.east - e.east, p.north - e.north);
       if (d < Math.max(250, dist * 0.18) && d < bestD) {
         bestD = d;
@@ -146,7 +158,7 @@
       }
     }
     if (best) return `Toward ${best}`;
-    return dist < 150 ? 'Nearby ground' : e.specularShare > 0.6 ? 'A rock face' : 'Slopes';
+    return e.specularShare > 0.6 ? 'A rock face' : 'Slopes';
   }
 
   function fmtDist(m: number) {
@@ -172,7 +184,7 @@
     errorMsg = '';
     selected = null;
     try {
-      const p = await pool.build(lat, lon, (pr) => (progress = pr));
+      const p = await pool.build(lat, lon, (pr) => (progress = pr), placeInfo?.structure ?? null);
       place = p;
       if (p.moved) {
         movedNote = `This spot was inside a building, so you stand on the street ${Math.round(p.moved.metres)} m away.`;
@@ -181,7 +193,7 @@
       }
       scene?.setPlace(p);
       scene?.setResult(null, 1.7);
-      scene?.frame(headingParam ?? 0, 2600, true);
+      scene?.frame(headingParam ?? placeInfo?.facing ?? 0, placeInfo?.structure ? 150 : 2600, true);
       const sr = audioContext().sampleRate;
       const base = {
         listenerHeight: placeInfo?.height ?? 1.7,
@@ -191,9 +203,10 @@
         pressureKpa: 101.325,
         rays: 4096,
         maxRange: 6000,
-        minRange: 15,
+        minRange: placeInfo?.minRange ?? 15,
+        echoStart,
       };
-      let h = headingParam;
+      let h = headingParam ?? placeInfo?.facing ?? null;
       if (h === null) {
         // a quick scouting pass decides which way you face: toward the strongest answer
         const scout = await pool.listen(p, { ...base, rays: 512, heading: 0 }, sr, (pr) => (progress = { stage: 'rays', frac: 0.3 + pr.frac * 0.08 }));
@@ -202,11 +215,11 @@
       facing = h;
       const r = await pool.listen(p, { ...base, heading: (h * Math.PI) / 180 }, sr, (pr) => (progress = { stage: pr.stage, frac: pr.stage === 'rays' ? 0.38 + (pr.frac - 0.3) * (0.52 / 0.6) : pr.frac }));
       result = r;
-      envelope = makeEnvelope(r, r.events.filter((e) => e.t >= ECHO_THRESHOLD_S).sort((a, b) => b.levelDb - a.levelDb).slice(0, 8));
+      envelope = makeEnvelope(r, r.events.filter((e) => e.t >= echoStart).sort((a, b) => b.levelDb - a.levelDb).slice(0, 8));
       scene?.setResult(r, r.listenerZ - p.groundZ);
       scene?.showEchoes(named.map((e) => ({ t: e.t, east: e.east, north: e.north, up: e.up })));
       const far = named.filter((e) => e.distance > 150).sort((a, b) => b.levelDb - a.levelDb)[0];
-      const frameD = far ? Math.max(380, Math.min(5200, far.distance * 1.05)) : 1400;
+      const frameD = placeInfo?.structure ? 150 : far ? Math.max(380, Math.min(5200, far.distance * 1.05)) : 1400;
       scene?.frame(h, frameD);
       phase = 'ready';
       warm(choice);
@@ -251,7 +264,7 @@
       const c = Math.round(e.t / ENV_BIN);
       for (let i = Math.max(0, c - 3); i <= Math.min(n - 1, c + 3); i++) max = Math.max(max, out[i]);
     }
-    if (max <= 1e-30) for (let i = Math.ceil(ECHO_THRESHOLD_S / ENV_BIN); i < n; i++) max = Math.max(max, out[i]);
+    if (max <= 1e-30) for (let i = Math.ceil(echoStart / ENV_BIN); i < n; i++) max = Math.max(max, out[i]);
     for (let i = 0; i < n; i++) out[i] = 10 * Math.log10(out[i] / max + 1e-12);
     return out;
   }
@@ -265,7 +278,7 @@
     const key = cacheKey(c);
     if (!cache.has(key)) {
       const r = result;
-      cache.set(key, renderPerformance(synthSource(c, r.ir.sampleRate), r.ir, boost ? boostDb : 0));
+      cache.set(key, renderPerformance(synthSource(c, r.ir.sampleRate), r.ir, boost ? boostDb : 0, -6, echoStart));
     }
   }
 
@@ -326,7 +339,7 @@
     }
     phase = 'rendering';
     try {
-      const rendered = await renderPerformance(call, result.ir, boost ? boostDb : 0);
+      const rendered = await renderPerformance(call, result.ir, boost ? boostDb : 0, -6, echoStart);
       startPlayback(rendered);
     } catch {
       phase = 'ready';
@@ -339,7 +352,7 @@
     await unlockAudio();
     live = new LiveEcho();
     try {
-      await live.start(result.ir, boost ? boostDb : 0);
+      await live.start(result.ir, boost ? boostDb : 0, echoStart);
     } catch (e) {
       live = null;
       const name = (e as DOMException)?.name;
@@ -395,7 +408,7 @@
 
   function stop() {
     cancelPlayback();
-    phase = 'ready';
+    if (phase === 'playing' || phase === 'rendering') phase = 'ready';
   }
 
   function updateLabels() {
@@ -480,7 +493,39 @@
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const onScheme = () => scene?.setPalette(palette());
     mq.addEventListener('change', onScheme);
-    return () => mq.removeEventListener('change', onScheme);
+    // Space calls from anywhere on the page (hold it to record your voice)
+    const typing = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      return !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'BUTTON' || t.isContentEditable);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || typing(e)) return;
+      e.preventDefault();
+      if (e.type === 'keydown') {
+        if (e.repeat) return;
+        if (phase === 'playing') stop();
+        else if (phase === 'live') stopLive();
+        else if (choice === 'voice') liveMode ? startLive() : startVoice();
+        else callSample();
+      } else if (choice === 'voice' && !liveMode && phase === 'recording') endVoice();
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('keyup', onKey);
+    // leaving the page stops the sound and frees the microphone
+    const onHide = () => {
+      if (document.visibilityState !== 'hidden') return;
+      if (phase === 'recording') recorder?.cancel();
+      if (phase === 'recording') phase = 'ready';
+      stopLive();
+      stop();
+    };
+    document.addEventListener('visibilitychange', onHide);
+    return () => {
+      mq.removeEventListener('change', onScheme);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keyup', onKey);
+      document.removeEventListener('visibilitychange', onHide);
+    };
   });
 
   // (re)listen whenever the spot or facing changes

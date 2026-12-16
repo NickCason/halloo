@@ -7,6 +7,7 @@ import type { Heightfield } from './heightfield';
 import { metresPerPixel } from './geo';
 import { loadTerrainGrid, resample, type Fetcher } from './terrain';
 import { applyFeatures, loadFeatures, type Features } from './vectors';
+import { structureLevel, type Structure } from './structures';
 
 export interface PlaceRequest {
   lat: number;
@@ -18,6 +19,8 @@ export interface PlaceRequest {
   nearRadius?: number;
   farRadius?: number;
   onProgress?: (stage: string, frac: number) => void;
+  /** A built wonder to set into the ground at full resolution. */
+  structure?: Structure | null;
 }
 
 export interface Block {
@@ -124,9 +127,23 @@ export async function buildPlace(req: PlaceRequest): Promise<Place> {
       { hf: farT, maxRange: farRadius, step: mpp13 / 2 },
     ];
   }
+  if (req.structure) {
+    // the wonder sits in a fine grid of its own; the ordinary ground carries on beyond it
+    const fine = structureLevel(nearT, req.structure, 0.07);
+    applyFeatures(nearT, nearF, false);
+    levels = [
+      { hf: fine.hf, maxRange: 400, step: 0.07 },
+      { hf: nearT, maxRange: nearRadius, step: mpp14 / 2 },
+      { hf: farT, maxRange: farRadius, step: mpp13 / 2 },
+    ];
+    near = fine.hf;
+    groundOnly = fine.groundOnly;
+    blocks.length = 0;
+    blocks.push(...fine.blocks);
+  }
   const peaks = [...nearF.peaks];
   for (const p of farF.peaks) if (!peaks.some((q) => q.name === p.name)) peaks.push(p);
-  const streets = urban ? nearF.streets.filter((st) => st.line.some((p) => Math.hypot(p[0], p[1]) < URBAN_RADIUS)) : [];
+  const streets = urban && !req.structure ? nearF.streets.filter((st) => st.line.some((p) => Math.hypot(p[0], p[1]) < URBAN_RADIUS)) : [];
   // you stand on the street, never on a roof
   const groundZ = groundOnly ? nearT.height(0, 0) : near.height(0, 0);
   return { levels, urban, buildingSamples, peaks, streets, groundOnly, blocks, near, far: farT, groundZ };

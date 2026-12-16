@@ -16,7 +16,7 @@ export class LiveEcho {
   private quietSince = 0;
   private lastOnset = -1;
 
-  async start(ir: ImpulseData, echoBoostDb: number): Promise<void> {
+  async start(ir: ImpulseData, echoBoostDb: number, echoStart = 0.12): Promise<void> {
     const c = audioContext();
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: false, channelCount: 1 },
@@ -25,7 +25,7 @@ export class LiveEcho {
     this.source = c.createMediaStreamSource(this.stream);
     // the same shaping as a recorded call: only the echoes are raised
     const boost = Math.pow(10, echoBoostDb / 20);
-    const edge = Math.round(0.12 * ir.sampleRate);
+    const edge = Math.round(echoStart * ir.sampleRate);
     const fade = Math.round(0.015 * ir.sampleRate);
     const b = c.createBuffer(2, Math.max(1, ir.length), ir.sampleRate);
     for (const [k, src] of [ir.left, ir.right].entries()) {
