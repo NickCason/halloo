@@ -1,0 +1,48 @@
+{
+  "name": "halloo",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Stand anywhere on Earth, call out, and hear the land answer. Halloo computes every echo from the real shape of the ground, at the speed of sound.",
+  "license": "MIT",
+  "homepage": "https://nickcason.github.io/halloo/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/NickCason/halloo.git"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "check": "svelte-check --tsconfig ./tsconfig.app.json && tsc -p tsconfig.node.json"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.13.0",
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@tsconfig/svelte": "^5.0.9",
+    "@types/node": "^26.6.12",
+    "@types/three": "^0.187.0",
+    "@vite-pwa/assets-generator": "^2.0.0",
+    "playwright": "^1.49.1",
+    "svelte": "^5.61.1",
+    "svelte-check": "^4.8.1",
+    "typescript": "~6.0.3",
+    "vite": "^8.4.4",
+    "vite-plugin-pwa": "^2.0.0",
+    "vitest": "^4.1.12"
+  },
+  "dependencies": {
+    "@fontsource-variable/fraunces": "^5.3.2",
+    "@fontsource-variable/inter-tight": "^5.3.1",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
+    "@fontsource/alegreya-sans": "^5.3.1",
+    "@fontsource/im-fell-english": "^5.3.1",
+    "@mapbox/vector-tile": "^3.0.0",
+    "fast-png": "^8.0.0",
+    "maplibre-contour": "^0.2.0",
+    "maplibre-gl": "^6.22.0",
+    "pbf": "^5.2.1",
+    "three": "^0.187.0"
+  }
+}

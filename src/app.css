@@ -1,0 +1,123 @@
+/* Halloo. The land and the sound share one cartographic language: contours for height,
+   time lines for sound. Paper and ink; chart blue for the call, survey red for the answers. */
+
+:root {
+  --paper: #eaede6;
+  --paper-2: #dfe4da;
+  --valley: #c5cfbe;
+  --shadow: #5f6688;
+  --ink: #1d2833;
+  --ink-2: #4a5663;
+  --ink-3: #7b8692;
+  --rule: rgba(29, 40, 51, 0.16);
+  --blue: #1f4fb8;
+  --red: #b3261e;
+  --sky: #e3e8e6;
+  --sheet: rgba(234, 237, 230, 0.94);
+  --focus: #1f4fb8;
+  --shadow-sheet: 0 -1px 0 rgba(29, 40, 51, 0.12), 0 -12px 32px rgba(29, 40, 51, 0.08);
+
+  --serif: 'IM Fell English', 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
+  --sans: 'Alegreya Sans', 'Gill Sans', 'Seravek', 'Segoe UI', system-ui, sans-serif;
+
+  --s-1: 0.875rem;
+  --s0: 1rem;
+  --s1: 1.25rem;
+  --s2: 1.625rem;
+  --s3: 2.125rem;
+  --s4: 3rem;
+
+  --space: 1rem;
+  --radius-control: 999px;
+  --radius-sheet: 18px;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #1b2230;
+    --paper-2: #222b3b;
+    --valley: #283447;
+    --shadow: #0d121b;
+    --ink: #e7eaf0;
+    --ink-2: #b7c0cc;
+    --ink-3: #8994a3;
+    --rule: rgba(231, 234, 240, 0.16);
+    --blue: #8eb0ff;
+    --red: #ff8a73;
+    --sky: #161c28;
+    --sheet: rgba(27, 34, 48, 0.94);
+    --focus: #8eb0ff;
+    --shadow-sheet: 0 -1px 0 rgba(0, 0, 0, 0.4), 0 -12px 32px rgba(0, 0, 0, 0.35);
+    color-scheme: dark;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 16px;
+  line-height: 1.45;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
+}
+
+body {
+  overflow: hidden;
+  font-feature-settings: 'kern', 'liga';
+}
+
+#app {
+  position: fixed;
+  inset: 0;
+}
+
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2.5px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.num {
+  font-variant-numeric: lining-nums tabular-nums;
+}
+
+.visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    transition-duration: 0.001ms !important;
+  }
+}

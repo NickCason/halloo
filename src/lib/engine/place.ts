@@ -1,0 +1,102 @@
+/**
+ * Assemble everything the engine needs for one spot on Earth: a fine height grid near you
+ * (with buildings, in cities), a coarse one out to the far hills, and their surfaces.
+ */
+import type { Level } from './echo';
+import type { Heightfield } from './heightfield';
+import { metresPerPixel } from './geo';
+import { loadTerrainGrid, resample, type Fetcher } from './terrain';
+import { applyFeatures, loadFeatures, type Features } from './vectors';
+
+export interface PlaceRequest {
+  lat: number;
+  lon: number;
+  fetcher: Fetcher;
+  /** OpenFreeMap tile URL template; null skips buildings and land cover. */
+  vectorTemplate: string | null;
+  terrainTemplate?: string;
+  nearRadius?: number;
+  farRadius?: number;
+  onProgress?: (stage: string, frac: number) => void;
+}
+
+export interface Place {
+  levels: Level[];
+  urban: boolean;
+  buildingSamples: number;
+  peaks: Features['peaks'];
+  near: Heightfield;
+  far: Heightfield;
+  groundZ: number;
+}
+
+export const URBAN_CELL = 2;
+export const URBAN_RADIUS = 1200;
+
+export async function buildPlace(req: PlaceRequest): Promise<Place> {
+  const nearRadius = req.nearRadius ?? 1500;
+  const farRadius = req.farRadius ?? 6000;
+  const { lat, lon, fetcher } = req;
+  let done = 0;
+  const tick = (stage: string) => req.onProgress?.(stage, ++done / 4);
+  const empty: Features = { buildings: [], water: [], cover: [], peaks: [] };
+  const [nearT, farT, nearF, farF] = await Promise.all([
+    loadTerrainGrid({ lat, lon, z: 14, radius: nearRadius + 200 }, fetcher, req.terrainTemplate).then((v) => (tick('terrain'), v)),
+    loadTerrainGrid({ lat, lon, z: 13, radius: farRadius + 300 }, fetcher, req.terrainTemplate).then((v) => (tick('terrain'), v)),
+    req.vectorTemplate
+      ? loadFeatures({ lat, lon, z: 14, radius: nearRadius, template: req.vectorTemplate }, fetcher)
+          .catch(() => empty)
+          .then((v) => (tick('map'), v))
+      : Promise.resolve(empty),
+    req.vectorTemplate
+      ? loadFeatures({ lat, lon, z: 12, radius: farRadius, template: req.vectorTemplate }, fetcher)
+          .catch(() => empty)
+          .then((v) => (tick('map'), v))
+      : Promise.resolve(empty),
+  ]);
+
+  // A city if there are many buildings close by.
+  let nearBuildings = 0;
+  for (const b of nearF.buildings) {
+    const p = b.rings[0]?.[0];
+    if (p && Math.hypot(p[0], p[1]) < 600 && b.height >= 6) nearBuildings++;
+  }
+  const urban = nearBuildings >= 25;
+
+  applyFeatures(farT, farF, false);
+  const mpp14 = metresPerPixel(lat, 14);
+  const mpp13 = metresPerPixel(lat, 13);
+  let levels: Level[];
+  let buildingSamples = 0;
+  let near = nearT;
+  if (urban) {
+    const city = resample(nearT, URBAN_CELL, URBAN_RADIUS + 60);
+    // fade buildings out toward the edge of the fine grid so they do not end in a false wall
+    const faded = {
+      ...nearF,
+      buildings: nearF.buildings
+        .map((b) => {
+          const p = b.rings[0]?.[0] ?? [0, 0];
+          const d = Math.hypot(p[0], p[1]);
+          const k = d < URBAN_RADIUS * 0.8 ? 1 : d > URBAN_RADIUS * 0.84 ? 0 : (URBAN_RADIUS * 0.84 - d) / (URBAN_RADIUS * 0.04);
+          return { ...b, height: b.height * k };
+        })
+        .filter((b) => b.height > 0),
+    };
+    buildingSamples = applyFeatures(city, faded, true);
+    near = city;
+    levels = [
+      { hf: city, maxRange: URBAN_RADIUS, step: 1 },
+      { hf: farT, maxRange: farRadius, step: mpp13 / 2 },
+    ];
+  } else {
+    applyFeatures(nearT, nearF, false);
+    levels = [
+      { hf: nearT, maxRange: nearRadius, step: mpp14 / 2 },
+      { hf: farT, maxRange: farRadius, step: mpp13 / 2 },
+    ];
+  }
+  const peaks = [...nearF.peaks];
+  for (const p of farF.peaks) if (!peaks.some((q) => q.name === p.name)) peaks.push(p);
+  return { levels, urban, buildingSamples, peaks, near, far: farT, groundZ: near.height(0, 0) };
+}

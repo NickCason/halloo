@@ -1,0 +1,154 @@
+/// <reference lib="webworker" />
+import { computeEchoes, mergeFields, type EchoField } from '../engine/echo';
+import { Heightfield } from '../engine/heightfield';
+import { buildPlace } from '../engine/place';
+import { synthesize, ECHO_THRESHOLD_S } from '../engine/synth';
+import { OFM_TILEJSON } from '../engine/vectors';
+import type { FieldData, FromWorker, GridData, PlaceData, ResultData, ToWorker } from './protocol';
+
+declare const self: DedicatedWorkerGlobalScope;
+
+const post = (m: FromWorker, transfer: Transferable[] = []) => self.postMessage(m, transfer);
+
+let vectorTemplate: Promise<string | null> | null = null;
+function getVectorTemplate(): Promise<string | null> {
+  vectorTemplate ??= fetch(OFM_TILEJSON)
+    .then((r) => (r.ok ? r.json() : null))
+    .then((j) => (j && Array.isArray(j.tiles) ? (j.tiles[0] as string) : null))
+    .catch(() => null);
+  return vectorTemplate;
+}
+
+async function fetcher(url: string): Promise<ArrayBuffer | null> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const r = await fetch(url);
+      if (r.status === 404 || r.status === 204) return null;
+      if (r.ok) return await r.arrayBuffer();
+    } catch {
+      /* retry */
+    }
+    await new Promise((res) => setTimeout(res, 400 * (attempt + 1)));
+  }
+  return null;
+}
+
+function toGrid(hf: Heightfield): GridData {
+  return { nx: hf.nx, ny: hf.ny, cell: hf.cell, ci: hf.ci, cj: hf.cj, z: hf.z, mat: hf.mat };
+}
+function fromGrid(g: GridData): Heightfield {
+  const hf = new Heightfield(g.nx, g.ny, g.cell, g.ci, g.cj, g.z);
+  hf.mat = g.mat;
+  hf.computeGradient();
+  return hf;
+}
+
+function fieldToData(f: EchoField): FieldData {
+  return { ...f, bands: undefined } as unknown as FieldData;
+}
+
+function fieldTransfers(f: FieldData): Transferable[] {
+  const t: ArrayBuffer[] = [];
+  for (const a of [...f.specL, ...f.specR, ...f.specTL, ...f.specTR, ...f.diffL, ...f.diffR, ...f.glow, ...f.visible]) t.push(a.buffer as ArrayBuffer);
+  t.push(f.grid.evE.buffer as ArrayBuffer, f.grid.evS.buffer as ArrayBuffer, f.grid.evMax.buffer as ArrayBuffer, f.grid.evPos.buffer as ArrayBuffer, f.vista.buffer as ArrayBuffer);
+  return t;
+}
+
+self.onmessage = async (ev: MessageEvent<ToWorker>) => {
+  const msg = ev.data;
+  try {
+    if (msg.type === 'build') {
+      const tmpl = await getVectorTemplate();
+      const place = await buildPlace({
+        lat: msg.lat,
+        lon: msg.lon,
+        fetcher,
+        vectorTemplate: tmpl,
+        onProgress: (stage, frac) => post({ type: 'progress', id: msg.id, stage: stage === 'map' ? 'map' : 'terrain', frac }),
+      });
+      const data: PlaceData = {
+        lat: msg.lat,
+        lon: msg.lon,
+        urban: place.urban,
+        groundZ: place.groundZ,
+        levels: place.levels.map((l) => ({ grid: toGrid(l.hf), maxRange: l.maxRange, step: l.step })),
+        peaks: place.peaks,
+      };
+      post({ type: 'built', id: msg.id, place: data }, data.levels.flatMap((l) => [l.grid.z.buffer as ArrayBuffer, l.grid.mat.buffer as ArrayBuffer]));
+    } else if (msg.type === 'accumulate') {
+      const levels = msg.place.levels.map((l) => ({ hf: fromGrid(l.grid), maxRange: l.maxRange, step: l.step }));
+      const { params } = msg;
+      const field = computeEchoes({
+        levels,
+        listenerHeight: params.listenerHeight,
+        listenerZ: params.listenerZ,
+        maxRange: params.maxRange,
+        minRange: params.minRange,
+        rays: params.rays,
+        heading: params.heading,
+        tempC: params.tempC,
+        humidity: params.humidity,
+        pressureKpa: params.pressureKpa,
+        rayStart: msg.rayStart,
+        rayEnd: msg.rayEnd,
+        onProgress: (frac) => post({ type: 'progress', id: msg.id, stage: 'rays', frac }),
+      });
+      const data = fieldToData(field);
+      post({ type: 'partial', id: msg.id, field: data }, fieldTransfers(data));
+    } else if (msg.type === 'finish') {
+      const t0 = performance.now();
+      const merged = mergeFields(msg.parts as unknown as EchoField[]);
+      post({ type: 'progress', id: msg.id, stage: 'sound', frac: 0.2 });
+      const ir = synthesize(merged, msg.sampleRate, msg.seed);
+      // glow: log loudness to 0..255, 60 dB of range below the loudest answering patch
+      const glow = merged.glow.map((g, li) => {
+        const dims = msg.dims[li];
+        // normalise to the strongest answering ground beyond 120 m (the ground at your feet is not an echo)
+        let mx = 0;
+        for (let j = 0; j < dims.ny; j++) {
+          const dn = (dims.cj - j) * dims.cell;
+          for (let i = 0; i < dims.nx; i++) {
+            const de = (i - dims.ci) * dims.cell;
+            if (de * de + dn * dn < 14400) continue;
+            const v = g[j * dims.nx + i];
+            if (v > mx) mx = v;
+          }
+        }
+        const out = new Uint8Array(g.length);
+        if (mx <= 0) return out;
+        const floor = mx * 1e-6;
+        for (let i = 0; i < g.length; i++) {
+          const v = Math.min(g[i], mx);
+          if (v > floor) out[i] = Math.max(1, Math.min(255, Math.round(((10 * Math.log10(v / floor)) / 60) * 255)));
+        }
+        return out;
+      });
+      const AZ = merged.grid.evE.length / merged.grid.evLen;
+      const azimuth = new Float32Array(AZ);
+      for (let i = Math.ceil(0.35 / 0.005); i < merged.grid.evLen; i++) for (let a = 0; a < AZ; a++) azimuth[a] += merged.grid.evE[i * AZ + a];
+      const peakDb = merged.events.filter((e) => e.t >= ECHO_THRESHOLD_S).reduce((m, e) => Math.max(m, e.levelDb), -200);
+      const result: ResultData = {
+        c: merged.c,
+        tMax: merged.tMax,
+        listenerZ: merged.listenerZ,
+        heading: merged.heading,
+        events: merged.events,
+        glow,
+        visible: merged.visible,
+        peakDb,
+        azimuth,
+        vista: merged.vista,
+        stats: { ...merged.stats, synthMs: performance.now() - t0 },
+        ir: { sampleRate: ir.sampleRate, left: ir.left.slice(0, ir.usefulLength), right: ir.right.slice(0, ir.usefulLength), length: ir.usefulLength },
+      };
+      post({ type: 'done', id: msg.id, result }, [
+        ...result.glow.map((g) => g.buffer as ArrayBuffer),
+        ...result.visible.map((v) => v.buffer as ArrayBuffer),
+        result.ir.left.buffer as ArrayBuffer,
+        result.ir.right.buffer as ArrayBuffer,
+      ]);
+    }
+  } catch (e) {
+    post({ type: 'error', id: msg.id, message: e instanceof Error ? e.message : String(e) });
+  }
+};

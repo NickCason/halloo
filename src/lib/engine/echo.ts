@@ -1,0 +1,620 @@
+/**
+ * The echo engine: what comes back to you when you call out at a spot on real terrain.
+ *
+ * Method (first-order, monostatic: you are both the source and the listener):
+ *  1. March 4096 rays out from you across the height grid. Along each ray, keep the steepest
+ *     sight-line so far; ground is visible only where it rises above that horizon.
+ *  2. Every visible patch of ground facing you gets the sound energy that falls on it
+ *     (spherical spreading, air absorption on the way out and back, the surface's absorption).
+ *  3. That energy returns two ways:
+ *     - diffusely (Lambert's law), giving the rumble of rough slopes;
+ *     - mirror-like (geometric optics), estimated with a Gaussian receiver of about one Fresnel
+ *       radius: each patch's mirror ray is scored by how close it passes to you. Over a large flat
+ *       wall this sums exactly to the image-source echo; curved and broken ground focuses or
+ *       scatters it, as it should.
+ *  4. Energy is binned by arrival time per octave band and per ear (interaural time and level
+ *     differences from a spherical-head model), ready for synthesis (synth.ts).
+ *
+ * Units: every energy is relative to your own call heard 1 m from your mouth, so a mirror at
+ * distance d returns 1/(2d) in amplitude, i.e. 1/(4 d^2) in energy.
+ */
+import type { Heightfield } from './heightfield';
+import { airAbsorptionDbPerM, speedOfSound } from './air';
+import { BANDS, Mat, NB, materialTables, materialFromSlope } from './materials';
+
+export interface Level {
+  hf: Heightfield;
+  /** Patches whose horizontal range is below this use this level (sorted fine to coarse). */
+  maxRange: number;
+  /** Radial step in metres. */
+  step: number;
+}
+
+export interface EchoInput {
+  levels: Level[];
+  /** Ear height above the ground at the spot (metres). */
+  listenerHeight: number;
+  /** Absolute ear height, overriding the ground (e.g. standing on a boat). */
+  listenerZ?: number | null;
+  maxRange: number;
+  minRange: number;
+  rays: number;
+  /** Compass bearing you face, radians (0 = north, clockwise). Sets left and right ears. */
+  heading: number;
+  tempC: number;
+  humidity: number;
+  pressureKpa: number;
+  /** Treat all ground as this material (tests). */
+  forceMaterial?: number;
+  /** Only march rays [rayStart, rayEnd) (to split the work across threads). */
+  rayStart?: number;
+  rayEnd?: number;
+  /** Called every 128 rays with the fraction of this call's rays done. */
+  onProgress?: (frac: number) => void;
+}
+
+export interface EchoEvent {
+  /** Arrival time after your call (s). */
+  t: number;
+  /** One-way distance to the answering ground (m). */
+  distance: number;
+  /** Compass bearing to it (degrees). */
+  bearing: number;
+  /** Energy level relative to your call at 1 m (dB), mid band (1 kHz). */
+  levelDb: number;
+  /** Share of the returned energy that is mirror-like (0..1). */
+  specularShare: number;
+  /** Local position (m) of the strongest answering patch. */
+  east: number;
+  north: number;
+  up: number;
+}
+
+export interface EchoField {
+  c: number;
+  tMax: number;
+  listenerZ: number;
+  heading: number;
+  bands: readonly number[];
+  specDt: number[];
+  /** Mirror-like energy per band and ear, and energy x arrival time (for the exact mean time). */
+  specL: Float32Array[];
+  specR: Float32Array[];
+  specTL: Float32Array[];
+  specTR: Float32Array[];
+  diffDt: number;
+  diffL: Float32Array[];
+  diffR: Float32Array[];
+  events: EchoEvent[];
+  /** Per level: summed 1 kHz return per grid sample (for drawing). */
+  glow: Float32Array[];
+  /** Per level: 1 where the ground is in your line of sight. */
+  visible: Uint8Array[];
+  /** Ground in sight beyond 100 m per 10-degree bearing sector (m^2): where the view opens up. */
+  vista: Float32Array;
+  /** Raw time x bearing grid behind `events` (kept so partial results can be merged). */
+  grid: { evE: Float32Array; evS: Float32Array; evMax: Float32Array; evPos: Float32Array; evLen: number };
+  stats: {
+    patches: number;
+    visiblePatches: number;
+    facingPatches: number;
+    visibleAreaKm2: number;
+    ms: number;
+    maxRange: number;
+  };
+}
+
+const HEAD_RADIUS = 0.0875;
+const EV_DT = 0.005;
+const EV_AZ = 36;
+
+/** Brown & Duda (1998) spherical-head shadow, energy gain at frequency f for angle thetaEar from the ear axis. */
+export function headShadowEnergy(f: number, thetaEar: number, c: number): number {
+  const w = 2 * Math.PI * f;
+  const w0 = c / HEAD_RADIUS;
+  const amin = 0.1;
+  const thmin = (150 * Math.PI) / 180;
+  const a = 1 + amin / 2 + (1 - amin / 2) * Math.cos((thetaEar / thmin) * Math.PI);
+  const x = w / (2 * w0);
+  return (1 + a * a * x * x) / (1 + x * x);
+}
+
+function now(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now();
+}
+
+export function computeEchoes(inp: EchoInput): EchoField {
+  const t0 = now();
+  const c = speedOfSound(inp.tempC);
+  const levels = inp.levels;
+  const L0 = levels[0].hf;
+  const groundAtYou = L0.height(0, 0);
+  const zL = inp.listenerZ ?? groundAtYou + inp.listenerHeight;
+  const coarse = levels[levels.length - 1];
+  const maxRange = Math.min(inp.maxRange, coarse.maxRange, coarse.hf.reach);
+  // Longest possible path: the farthest ground plus the biggest height difference in view.
+  let zmin = Infinity;
+  let zmax = -Infinity;
+  for (const lv of levels) {
+    const z = lv.hf.z;
+    for (let i = 0; i < z.length; i++) {
+      const v = z[i];
+      if (v < zmin) zmin = v;
+      if (v > zmax) zmax = v;
+    }
+  }
+  const relief = Math.max(Math.abs(zmax - zL), Math.abs(zL - zmin), 10);
+  const rCap = Math.sqrt(maxRange * maxRange + relief * relief);
+  const tMax = (2 * rCap) / c + 0.05;
+
+  // ---- time bins --------------------------------------------------------------------
+  // High bands die in the air long before low ones: stop each band where the round trip
+  // costs 140 dB, which also keeps the finest bins (8 kHz) short.
+  const airA = BANDS.map((f) => airAbsorptionDbPerM(f, inp.tempC, inp.humidity, inp.pressureKpa));
+  const specDt = BANDS.map((f) => 1 / (4 * f));
+  const bandT = airA.map((a) => Math.min(tMax, (2 * Math.min(rCap, 70 / Math.max(a, 1e-6))) / c + 0.05));
+  const specLen = specDt.map((dt, b) => Math.ceil(bandT[b] / dt) + 3);
+  const specL = specLen.map((n) => new Float32Array(n));
+  const specR = specLen.map((n) => new Float32Array(n));
+  const specTL = specLen.map((n) => new Float32Array(n));
+  const specTR = specLen.map((n) => new Float32Array(n));
+  const diffDt = 0.002;
+  const diffLen = Math.ceil(tMax / diffDt) + 3;
+  const diffL = BANDS.map(() => new Float32Array(diffLen));
+  const diffR = BANDS.map(() => new Float32Array(diffLen));
+
+  // ---- air: round-trip gain per band for each metre of one-way range ------------------
+  const airN = Math.ceil(rCap) + 2;
+  const airTab = new Float32Array(airN * NB);
+  for (let b = 0; b < NB; b++) {
+    const a = airA[b];
+    for (let i = 0; i < airN; i++) airTab[i * NB + b] = Math.pow(10, (-a * 2 * i) / 10);
+  }
+  const lambda = BANDS.map((f) => c / f);
+
+  // ---- ears ------------------------------------------------------------------------------
+  const gainL = new Float32Array(NB * 181);
+  const gainR = new Float32Array(NB * 181);
+  for (let b = 0; b < NB; b++) {
+    const front = headShadowEnergy(BANDS[b], Math.PI / 2, c);
+    for (let d = 0; d <= 180; d++) {
+      const th = (d * Math.PI) / 180;
+      // d is the angle from the RIGHT ear axis; the left ear sees 180 - d
+      gainR[b * 181 + d] = headShadowEnergy(BANDS[b], th, c) / front;
+      gainL[b * 181 + d] = headShadowEnergy(BANDS[b], Math.PI - th, c) / front;
+    }
+  }
+  const rightE = Math.cos(inp.heading);
+  const rightN = -Math.sin(inp.heading);
+
+  const { spec: specTab, diff: diffTab, gloss: glossTab, rough2: roughTab } = materialTables();
+  // How much each band matters to the ear for a shouted call (A-weighting x a typical shout).
+  const LOUD = BANDS.map((f, b) => {
+    const aW = [-16.1, -8.6, -3.2, 0, 1.2, 1.0, -1.1][b];
+    const shout = [0.25, 0.6, 1, 1, 0.75, 0.4, 0.15][b];
+    return Math.pow(10, aW / 10) * shout;
+  });
+
+  // ---- outputs for drawing and for the list of echoes ---------------------------------
+  const glow = levels.map((l) => new Float32Array(l.hf.nx * l.hf.ny));
+  const visible = levels.map((l) => new Uint8Array(l.hf.nx * l.hf.ny));
+  const evLen = Math.ceil(tMax / EV_DT) + 2;
+  const vista = new Float32Array(EV_AZ);
+  const evE = new Float32Array(evLen * EV_AZ);
+  const evS = new Float32Array(evLen * EV_AZ);
+  const evMax = new Float32Array(evLen * EV_AZ);
+  const evPos = new Float32Array(evLen * EV_AZ * 3);
+
+  const N = inp.rays;
+  const dphi = (2 * Math.PI) / N;
+  const invPi = 1 / Math.PI;
+  const cosLimit = Math.SQRT1_2; // mirror rays beyond 45 deg of incidence cannot come back
+  const lambda0 = lambda[0];
+  const ed = new Float32Array(NB);
+  const es = new Float32Array(NB);
+  let patches = 0;
+  let visiblePatches = 0;
+  let facingPatches = 0;
+  let visibleArea = 0;
+
+  // Height (and cross-slope) at a horizontal range, blending neighbouring levels across the outer
+  // 15% of each fine level so that no false step (and no false echo ring) appears at the seam.
+  const sampleAt = (rho: number, e: number, n: number, te: number, tn: number, out: Float64Array): number => {
+    let li = 0;
+    while (li < levels.length - 1 && rho >= levels[li].maxRange) li++;
+    const lv = levels[li];
+    if (!lv.hf.contains(e, n)) return -1;
+    let z = lv.hf.height(e, n);
+    let gt = lv.hf.sample(lv.hf.gx, e, n) * te + lv.hf.sample(lv.hf.gy, e, n) * tn;
+    if (li < levels.length - 1) {
+      const blend0 = lv.maxRange * 0.85;
+      if (rho > blend0) {
+        const nx = levels[li + 1];
+        if (nx.hf.contains(e, n)) {
+          const w = (rho - blend0) / (lv.maxRange - blend0);
+          z = z * (1 - w) + nx.hf.height(e, n) * w;
+          gt = gt * (1 - w) + (nx.hf.sample(nx.hf.gx, e, n) * te + nx.hf.sample(nx.hf.gy, e, n) * tn) * w;
+        }
+      }
+    }
+    out[0] = z;
+    out[1] = gt;
+    return li;
+  };
+  const tmpS = new Float64Array(2);
+
+  const jStart = inp.rayStart ?? 0;
+  const jEnd = Math.min(N, inp.rayEnd ?? N);
+  for (let j = jStart; j < jEnd; j++) {
+    if (inp.onProgress && (j - jStart) % 128 === 127) inp.onProgress((j - jStart + 1) / (jEnd - jStart));
+    const beta = (j + 0.5) * dphi;
+    const de = Math.sin(beta);
+    const dn = Math.cos(beta);
+    const te = Math.cos(beta); // clockwise tangent
+    const tn = -Math.sin(beta);
+    const azBin = Math.min(EV_AZ - 1, Math.floor((beta / (2 * Math.PI)) * EV_AZ));
+    // lateral component of this ray relative to the right ear axis (horizontal)
+    const latH = de * rightE + dn * rightN;
+    // ears: lateral angle of this bearing (elevation ignored: it only softens the effect)
+    const psi = Math.asin(Math.max(-1, Math.min(1, latH)));
+    const itd = (HEAD_RADIUS / c) * (psi + Math.sin(psi));
+    const degR = Math.min(180, Math.max(0, Math.round((Math.acos(Math.max(-1, Math.min(1, latH))) * 180) / Math.PI)));
+    const gOff = degR;
+    let smax = -Infinity;
+    let rhoV = 0;
+    let zV = groundAtYou;
+    for (;;) {
+      let li = 0;
+      while (li < levels.length - 1 && rhoV >= levels[li].maxRange) li++;
+      const step = levels[li].step;
+      const rhoN = rhoV + step;
+      if (rhoN > maxRange) break;
+      const liN = sampleAt(rhoN, rhoN * de, rhoN * dn, te, tn, tmpS);
+      if (liN < 0) break;
+      const zN = tmpS[0];
+      const dz = zN - zV;
+      // Steep segments (cliffs, facades) are split so that no piece is taller than one step:
+      // the mirror point of a wall sits at YOUR height, and it must be sampled there.
+      const segLen = Math.sqrt(step * step + dz * dz);
+      const M = Math.max(1, Math.ceil(segLen / step));
+      const sr = dz / step;
+      const subStep = step / M;
+      let segVisible = false;
+      for (let m = 0; m < M; m++) {
+        const f = (m + 0.5) / M;
+        const rho = rhoV + f * step;
+        const z = zV + f * dz;
+        patches++;
+        const s = (z - zL) / rho;
+        const vis = s >= smax - 1e-9;
+        if (s > smax) smax = s;
+        if (!vis) continue;
+        visiblePatches++;
+        segVisible = true;
+        const dAh = rho * subStep * dphi;
+        visibleArea += dAh;
+        if (rho > 100) vista[azBin] += dAh;
+        if (rho < inp.minRange) continue;
+        const e = rho * de;
+        const n = rho * dn;
+        const li2 = sampleAt(rho, e, n, te, tn, tmpS);
+        if (li2 < 0) continue;
+        const gt = tmpS[1];
+        const vz = zL - z;
+        const r2 = rho * rho + vz * vz;
+        const r = Math.sqrt(r2);
+        // n.u * |N|; u has no tangential part because you stand at the ray's origin
+        const nu = (sr * rho + vz) / r;
+        if (nu <= 0) continue; // the ground faces away from you
+        facingPatches++;
+        const nlen = Math.sqrt(1 + sr * sr + gt * gt);
+        const cosA = nu / nlen;
+        const dS = dAh * nlen;
+        const hf = levels[li2].hf;
+        const cellIdx = hf.index(e, n);
+
+        let mat = inp.forceMaterial ?? (cellIdx >= 0 ? hf.mat[cellIdx] : 255);
+        if (mat === 255) mat = materialFromSlope(Math.sqrt(sr * sr + gt * gt));
+        else if (inp.forceMaterial === undefined && (mat === Mat.Forest || mat === Mat.Grass || mat === Mat.Sand)) {
+          // land-cover maps paint whole mountainsides; trees and turf do not hold to cliffs
+          const st = Math.sqrt(sr * sr + gt * gt);
+          if (st > 1.43) mat = Mat.Rock;
+          else if (st > 1.0) mat = Mat.Mixed;
+        }
+        const mo = mat * NB;
+        const ri = Math.min(airN - 1, r | 0);
+        const ao = ri * NB;
+
+        const t = (2 * r) / c;
+        const tR = t - itd * 0.5;
+        const tL = t + itd * 0.5;
+
+        // scattered return: an even (Lambert) part, plus a rough-mirror lobe (Beckmann
+        // microfacets, Cook-Torrance with the masking term taken as one). Over a large face the
+        // lobe returns exactly the mirror's energy, just spread in time and angle.
+        // Rough ground lit at a grazing angle throws its sound onward, not back: measured
+        // backscatter falls well below Lambert's law there. An extra cos^2 keeps facing slopes
+        // as they were and silences the ground at your feet (at 30 m it meets the call at 3 deg).
+        const baseD = (cosA * cosA * cosA * cosA * dS * invPi) / (r2 * r2);
+        // Elevation data smooths cliffs: a 50-degree slope in the grid is, on the ground, a stack
+        // of near-vertical faces and ledges. Steep ground therefore carries rougher facets.
+        const slopeT = Math.sqrt(sr * sr + gt * gt);
+        const steepK = slopeT <= 0.47 ? 0 : slopeT >= 1.43 ? 1 : (slopeT - 0.47) / 0.96;
+        const mSteep = 0.35 + 0.45 * steepK * steepK * (3 - 2 * steepK);
+        const m2r = Math.max(roughTab[mat], mSteep * mSteep);
+        const tan2 = (1 - cosA * cosA) / (cosA * cosA);
+        const cos4 = cosA * cosA * cosA * cosA;
+        const beck = Math.exp(-tan2 / m2r) / (Math.PI * m2r * cos4);
+        const baseG = (beck * dS) / (4 * r2 * r2);
+        for (let b = 0; b < NB; b++) ed[b] = (baseD * diffTab[mo + b] + baseG * glossTab[mo + b]) * airTab[ao + b];
+
+        // mirror-like return, Gaussian receiver of about one Fresnel radius: each patch's mirror
+        // ray is scored by how close it passes to you. Patches inside the first Fresnel zone of a
+        // face arrive within half a period of each other (coherent); synth.ts decides per cluster.
+        let anySpec = false;
+        if (cosA > cosLimit) {
+          const m2 = 4 * r2 * (1 - cosA * cosA) * cosA * cosA; // (r sin 2a)^2
+          const patch = Math.max(subStep, rho * dphi);
+          const rmin2 = 6.25 * patch * patch;
+          if (m2 < 9 * (2 * lambda0 * r + rmin2)) {
+            const baseS = (dS * cosA * invPi) / r2;
+            for (let b = 0; b < NB; b++) {
+              const rs2 = 2 * lambda[b] * r + rmin2;
+              es[b] = ((baseS * specTab[mo + b] * Math.exp(-m2 / rs2)) / rs2) * airTab[ao + b];
+            }
+            anySpec = true;
+          }
+        }
+        if (!anySpec) es.fill(0);
+
+        // accumulate per band and ear
+        let loudD = 0;
+        let loudS = 0;
+        for (let b = 0; b < NB; b++) {
+          const vd = ed[b];
+          if (vd > 0) {
+            splat(diffL[b], tL / diffDt, vd * gainL[b * 181 + gOff]);
+            splat(diffR[b], tR / diffDt, vd * gainR[b * 181 + gOff]);
+            loudD += vd * LOUD[b];
+          }
+          const vs = es[b];
+          if (vs > 0) {
+            const dt = specDt[b];
+            const gl = vs * gainL[b * 181 + gOff];
+            const gr = vs * gainR[b * 181 + gOff];
+            const iL = (tL / dt) | 0;
+            const iR = (tR / dt) | 0;
+            if (iL < specL[b].length) {
+              specL[b][iL] += gl;
+              specTL[b][iL] += gl * tL;
+            }
+            if (iR < specR[b].length) {
+              specR[b][iR] += gr;
+              specTR[b][iR] += gr * tR;
+            }
+            loudS += vs * LOUD[b];
+          }
+        }
+
+        const loud = loudD + loudS;
+        if (cellIdx >= 0) glow[li2][cellIdx] += loud;
+        if (loudD > 0) {
+          const evI = Math.min(evLen - 1, Math.floor(t / EV_DT)) * EV_AZ + azBin;
+          evE[evI] += loudD;
+          if (loudD > evMax[evI]) {
+            evMax[evI] = loudD;
+            evPos[evI * 3] = e;
+            evPos[evI * 3 + 1] = n;
+            evPos[evI * 3 + 2] = z;
+          }
+        }
+        if (loudS > 0) {
+          const evI = Math.min(evLen - 1, Math.floor(t / EV_DT)) * EV_AZ + azBin;
+          evE[evI] += loudS;
+          evS[evI] += loudS;
+          if (loudS > evMax[evI]) {
+            evMax[evI] = loudS;
+            evPos[evI * 3] = e;
+            evPos[evI * 3 + 1] = n;
+            evPos[evI * 3 + 2] = z;
+          }
+        }
+      }
+      if (segVisible) {
+        const hfN = levels[liN].hf;
+        const k = hfN.index(rhoN * de, rhoN * dn);
+        if (k >= 0) visible[liN][k] = 1;
+      }
+      rhoV = rhoN;
+      zV = zN;
+    }
+  }
+
+  const events = pickEvents(evE, evS, evPos, evLen, c);
+  return {
+    c,
+    tMax,
+    listenerZ: zL,
+    heading: inp.heading,
+    bands: BANDS,
+    specDt,
+    specL,
+    specR,
+    specTL,
+    specTR,
+    diffDt,
+    diffL,
+    diffR,
+    events,
+    glow,
+    visible,
+    grid: { evE, evS, evMax, evPos, evLen },
+    vista,
+    stats: {
+      patches,
+      visiblePatches,
+      facingPatches,
+      visibleAreaKm2: visibleArea / 1e6,
+      ms: now() - t0,
+      maxRange,
+    },
+  };
+}
+
+function splat(arr: Float32Array, pos: number, v: number): void {
+  const i = pos | 0;
+  if (i < 0 || i + 1 >= arr.length) return;
+  const f = pos - i;
+  arr[i] += v * (1 - f);
+  arr[i + 1] += v * f;
+}
+
+/**
+ * Turn the time x bearing grid into a short list of distinct echoes: peaks in time that stand
+ * out from their neighbourhood, each tagged with the bearing and the ground that sent it back.
+ */
+function pickEvents(evE: Float32Array, evS: Float32Array, evPos: Float32Array, evLen: number, c: number): EchoEvent[] {
+  const tot = new Float64Array(evLen);
+  const spec = new Float64Array(evLen);
+  for (let i = 0; i < evLen; i++) {
+    let s = 0;
+    let p = 0;
+    for (let a = 0; a < EV_AZ; a++) {
+      s += evE[i * EV_AZ + a];
+      p += evS[i * EV_AZ + a];
+    }
+    tot[i] = s;
+    spec[i] = p;
+  }
+  // light smoothing (3 bins = 15 ms) to merge one echo's spread
+  const sm = new Float64Array(evLen);
+  for (let i = 0; i < evLen; i++) {
+    sm[i] = 0.25 * (tot[i - 1] ?? 0) + 0.5 * tot[i] + 0.25 * (tot[i + 1] ?? 0);
+  }
+  // returns inside the first 120 ms fuse with the call itself: they colour it, but they are not echoes
+  const first = Math.ceil(0.12 / EV_DT);
+  let peak = 0;
+  for (let i = first; i < evLen; i++) if (sm[i] > peak) peak = sm[i];
+  if (peak <= 0) return [];
+  const floor = peak * 1e-5; // 50 dB below the strongest
+  const W = 6; // +-30 ms neighbourhood
+  const cands: { i: number; v: number }[] = [];
+  const rolling: { i: number; v: number }[] = [];
+  for (let i = Math.max(1, first); i < evLen - 1; i++) {
+    const v = sm[i];
+    if (v < floor) continue;
+    let isMax = true;
+    for (let k = -W; k <= W && isMax; k++) {
+      if (k === 0) continue;
+      const w = sm[i + k] ?? 0;
+      if (w > v || (w === v && k < 0)) isMax = false;
+    }
+    if (!isMax) continue;
+    // prominence: at least 1.5 dB above the lowest point on either side within 120 ms;
+    // without it, a long rolling return would list every wobble as an echo
+    let lowL = v;
+    let lowR = v;
+    for (let k = 1; k <= 24; k++) {
+      lowL = Math.min(lowL, sm[i - k] ?? 0);
+      lowR = Math.min(lowR, sm[i + k] ?? 0);
+    }
+    if (v < 1.41 * Math.max(lowL, lowR) && i > 24) {
+      rolling.push({ i, v });
+      continue;
+    }
+    cands.push({ i, v });
+  }
+  // a valley that answers with one long roll still has loudest moments: keep a few, 0.4 s apart
+  if (cands.length < 4) {
+    rolling.sort((a, b) => b.v - a.v);
+    for (const r of rolling) {
+      if (cands.length >= 6) break;
+      if (cands.every((c) => Math.abs(c.i - r.i) * EV_DT > 0.4)) cands.push(r);
+    }
+  }
+  cands.sort((a, b) => b.v - a.v);
+  const out: EchoEvent[] = [];
+  for (const { i } of cands.slice(0, 16)) {
+    // bearing and position: the strongest cell around this time
+    let best = -1;
+    let bestV = 0;
+    let sx = 0;
+    let sy = 0;
+    for (let k = -1; k <= 1; k++) {
+      const ii = i + k;
+      if (ii < 0 || ii >= evLen) continue;
+      for (let a = 0; a < EV_AZ; a++) {
+        const v = evE[ii * EV_AZ + a];
+        const ang = ((a + 0.5) / EV_AZ) * 2 * Math.PI;
+        sx += v * Math.sin(ang);
+        sy += v * Math.cos(ang);
+        if (v > bestV) {
+          bestV = v;
+          best = ii * EV_AZ + a;
+        }
+      }
+    }
+    if (best < 0) continue;
+    const e = (tot[i - 1] ?? 0) + tot[i] + (tot[i + 1] ?? 0);
+    const sp = (spec[i - 1] ?? 0) + spec[i] + (spec[i + 1] ?? 0);
+    const t = (i + 0.5) * EV_DT;
+    const bearing = ((Math.atan2(sx, sy) * 180) / Math.PI + 360) % 360;
+    out.push({
+      t,
+      distance: (t * c) / 2,
+      bearing,
+      levelDb: 10 * Math.log10(e),
+      specularShare: e > 0 ? Math.min(1, sp / e) : 0,
+      east: evPos[best * 3],
+      north: evPos[best * 3 + 1],
+      up: evPos[best * 3 + 2],
+    });
+  }
+  out.sort((a, b) => a.t - b.t);
+  return out;
+}
+
+/** Sum partial results (disjoint ray ranges of the same place and settings) into one field. */
+export function mergeFields(parts: EchoField[]): EchoField {
+  const [first, ...rest] = parts;
+  const addInto = (a: Float32Array, b: Float32Array) => {
+    for (let i = 0; i < a.length; i++) a[i] += b[i];
+  };
+  for (const p of rest) {
+    for (let b = 0; b < first.specL.length; b++) {
+      addInto(first.specL[b], p.specL[b]);
+      addInto(first.specR[b], p.specR[b]);
+      addInto(first.specTL[b], p.specTL[b]);
+      addInto(first.specTR[b], p.specTR[b]);
+      addInto(first.diffL[b], p.diffL[b]);
+      addInto(first.diffR[b], p.diffR[b]);
+    }
+    for (let l = 0; l < first.glow.length; l++) {
+      addInto(first.glow[l], p.glow[l]);
+      const v = first.visible[l];
+      const w = p.visible[l];
+      for (let i = 0; i < v.length; i++) v[i] |= w[i];
+    }
+    addInto(first.vista, p.vista);
+    const g = first.grid;
+    const h = p.grid;
+    addInto(g.evE, h.evE);
+    addInto(g.evS, h.evS);
+    for (let i = 0; i < g.evMax.length; i++) {
+      if (h.evMax[i] > g.evMax[i]) {
+        g.evMax[i] = h.evMax[i];
+        g.evPos[i * 3] = h.evPos[i * 3];
+        g.evPos[i * 3 + 1] = h.evPos[i * 3 + 1];
+        g.evPos[i * 3 + 2] = h.evPos[i * 3 + 2];
+      }
+    }
+    first.stats.patches += p.stats.patches;
+    first.stats.visiblePatches += p.stats.visiblePatches;
+    first.stats.facingPatches += p.stats.facingPatches;
+    first.stats.visibleAreaKm2 += p.stats.visibleAreaKm2;
+    first.stats.ms = Math.max(first.stats.ms, p.stats.ms);
+  }
+  const g = first.grid;
+  first.events = pickEvents(g.evE, g.evS, g.evPos, g.evLen, first.c);
+  return first;
+}
