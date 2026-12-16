@@ -14,10 +14,14 @@
   let { mode, state, label, level = 0, seconds = 0, maxSeconds = 5, onstart, onend, ontap, onstop }: Props = $props();
 
   let holding = false;
+  // a press that stopped the sound must not also start a new call when its click arrives
+  let swallowClick = false;
 
   function down(e: PointerEvent) {
+    swallowClick = false;
     if (state === 'disabled' || state === 'busy') return;
     if (state === 'playing') {
+      swallowClick = true;
       onstop?.();
       return;
     }
@@ -34,6 +38,10 @@
     }
   }
   function click() {
+    if (swallowClick) {
+      swallowClick = false;
+      return;
+    }
     if (mode === 'tap' && state === 'idle') ontap?.();
   }
   function key(e: KeyboardEvent) {

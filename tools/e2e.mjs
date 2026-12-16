@@ -121,6 +121,9 @@ const TESTS = {
       await page.screenshot({ path: `${OUT}/${ENGINE}-playing.png` });
       await page.locator('button.call').click();
       await waitPhase(page, 'ready', 5000);
+      // and it stays stopped (the stopping press must not start a new call)
+      await page.waitForTimeout(1200);
+      check((await page.evaluate(() => window.__halloo.phase())) === 'ready', 'stays stopped after Stop');
       check(errors.length === 0, `no page errors: ${errors.join(' | ')}`);
     } finally {
       await browser.close();
@@ -164,6 +167,8 @@ const TESTS = {
       await page.screenshot({ path: `${OUT}/${ENGINE}-live.png` });
       await page.locator('button.call').click();
       await waitPhase(page, 'ready', 5000);
+      await page.waitForTimeout(1200);
+      check((await page.evaluate(() => window.__halloo.phase())) === 'ready', 'live stays stopped after Stop');
       check(errors.length === 0, `no page errors: ${errors.join(' | ')}`);
     } finally {
       await browser.close();

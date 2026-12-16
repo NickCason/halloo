@@ -566,7 +566,7 @@
 <div class="listen">
   <canvas bind:this={canvas} bind:clientHeight={sceneH} class="scene" aria-label="Three-dimensional map of the ground around you. Drag to look around; tap the ground to stand somewhere else."></canvas>
 
-  {#each named as e, i (e.t)}
+  {#each named as e, i (i)}
     {@const l = labels[i]}
     {#if l?.on && result}
       <div class="tag" class:heard={heardIndex >= i && phase === 'playing'} class:sel={selected === i} style="transform: translate({l.x}px, {l.y}px)">
@@ -656,7 +656,7 @@
       </div>
       {#if named.length}
         <ol class="echoes">
-          {#each named as e, i (e.t)}
+          {#each named as e, i (i)}
             <li>
               <button class:sel={selected === i} onclick={() => (selected = i)}>
                 <span class="when num">{e.t.toFixed(2)} s</span>

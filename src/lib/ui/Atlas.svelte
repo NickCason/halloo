@@ -28,6 +28,11 @@
   let locating = $state(false);
   let sheetOpen = $state(true);
   let mapFailed = $state(false);
+  const GROUPS = [
+    { id: 'known', title: 'Known for their echo' },
+    { id: 'wonder', title: 'A wonder that sings' },
+    { id: 'try', title: 'Places to try' },
+  ] as const;
 
   function stakeElement(): HTMLElement {
     const el = document.createElement('div');
@@ -236,7 +241,15 @@
           {#if pin.detail}{pin.detail}<br />{/if}
           <span class="num">{pin.lat.toFixed(4)}°, {pin.lon.toFixed(4)}°</span>
         </p>
-        {#if pin.place}<p class="story">{pin.place.story}</p>{/if}
+        {#if pin.place}
+          <p class="story">{pin.place.story}</p>
+          {#if pin.place.sources.length}
+            <p class="sources">
+              Sources:
+              {#each pin.place.sources as src, i (src.url)}{#if i > 0};{/if} <a href={src.url} target="_blank" rel="noopener">{src.title}</a>{/each}
+            </p>
+          {/if}
+        {/if}
         <div class="actions">
           <button class="primary" onclick={standHere}>Stand here and call</button>
           <button class="quiet" onclick={() => { pin = null; marker?.remove(); marker = null; }}>Choose another spot</button>
@@ -252,23 +265,25 @@
       {#if searchError}<p class="hint">{searchError}</p>{/if}
       {#if results.length}
         <ul class="results">
-          {#each results as r (r.lat + ',' + r.lon)}
+          {#each results as r, i (i)}
             <li><button onclick={() => goResult(r)}><span class="rname">{r.name}</span><span class="rdetail">{r.detail}</span></button></li>
           {/each}
         </ul>
       {:else}
         <p class="hint">Tap anywhere with cliffs, canyons or tall buildings, or start with a place known for its echo.</p>
-        <h2 class="listhead">Places that answer</h2>
-        <ul class="places">
-          {#each PLACES as p (p.id)}
-            <li>
-              <button onclick={() => choosePlace(p)}>
-                <span class="pname">{p.name}</span>
-                <span class="pcountry">{p.country}</span>
-              </button>
-            </li>
-          {/each}
-        </ul>
+        {#each GROUPS as g (g.id)}
+          <h2 class="listhead">{g.title}</h2>
+          <ul class="places">
+            {#each PLACES.filter((p) => p.group === g.id) as p (p.id)}
+              <li>
+                <button onclick={() => choosePlace(p)}>
+                  <span class="pname">{p.name}</span>
+                  <span class="pcountry">{p.country}</span>
+                </button>
+              </li>
+            {/each}
+          </ul>
+        {/each}
         <p class="about"><a href="#/about">How Halloo works, and what it can and cannot hear</a></p>
       {/if}
     {/if}
@@ -437,6 +452,15 @@
   .story {
     margin: 0.75rem 0 0;
     max-width: 38rem;
+  }
+  .sources {
+    margin: 0.6rem 0 0;
+    font-size: var(--s-1);
+    color: var(--ink-2);
+    max-width: 38rem;
+  }
+  .sources a {
+    color: var(--ink-2);
   }
   .actions {
     display: flex;
