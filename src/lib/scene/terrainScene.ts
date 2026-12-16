@@ -13,6 +13,7 @@ export interface Palette {
   valley: string;
   shadow: string;
   light: string;
+  water: string;
   ink: string;
   blue: string;
   red: string;
@@ -61,6 +62,9 @@ const FRAG = /* glsl */ `
   uniform float uFogNear;
   uniform float uFogFar;
   uniform float uDark;
+  uniform float uGroundZ;
+  uniform sampler2D uWater;
+  uniform vec3 cWater;
   varying vec3 vPos;
   varying vec3 vNormal;
   varying vec2 vUv;
@@ -84,11 +88,15 @@ const FRAG = /* glsl */ `
     vec3 warmLight = mix(base, cLight, 0.45);
     vec3 coolShadow = mix(base, cShadow, 0.7);
     vec3 col = mix(coolShadow, warmLight, smoothstep(0.0, 1.0, shade));
-    // contours, with every fifth one stronger
-    float hc = vPos.y / uContour;
+    // water, as on the map
+    float wet = texture2D(uWater, vUv).r;
+    col = mix(col, mix(cWater, cLight, 0.25 * smoothstep(0.0, 1.0, shade)), wet * 0.85);
+    // contours on true elevation (offset so flat water at a round height is never on a line),
+    // with every fifth one stronger
+    float hc = (vPos.y + uGroundZ + 0.5) / uContour;
     float c1 = lineAA(hc, 0.9);
     float c5 = lineAA(hc / 5.0, 1.2);
-    col = mix(col, cInk, c1 * 0.09 + c5 * 0.2);
+    col = mix(col, cInk, (c1 * 0.09 + c5 * 0.2) * (1.0 - wet));
     // ground your call cannot reach is drawn paler
     float vis = texture2D(uVis, vUv).r;
     col = mix(col, cPaper, (1.0 - vis) * 0.2 * uHasResult);
@@ -186,6 +194,7 @@ interface Built {
   mesh: THREE.Mesh;
   glow: THREE.DataTexture;
   vis: THREE.DataTexture;
+  water: THREE.DataTexture;
   uniforms: Record<string, THREE.IUniform>;
   reach: number;
 }
@@ -273,6 +282,7 @@ export class TerrainScene {
     u.cRed.value = color(p.red);
     u.cSky.value = color(p.sky);
     u.cLight.value = color(p.light);
+    if (u.cWater) u.cWater.value = color(p.water);
   }
 
   private makeMarker(): THREE.Group {
@@ -310,6 +320,7 @@ export class TerrainScene {
       (p.mesh.material as THREE.Material).dispose();
       p.glow.dispose();
       p.vis.dispose();
+      p.water.dispose();
     }
     this.parts = [];
     let minH = Infinity;
@@ -487,6 +498,12 @@ export class TerrainScene {
     vis.magFilter = THREE.LinearFilter;
     vis.minFilter = THREE.LinearFilter;
     vis.needsUpdate = true;
+    const wet = new Uint8Array(grid.nx * grid.ny);
+    for (let k = 0; k < wet.length; k++) wet[k] = grid.mat[k] === 5 ? 255 : 0; // 5 = water
+    const water = new THREE.DataTexture(wet, grid.nx, grid.ny, THREE.RedFormat, THREE.UnsignedByteType);
+    water.magFilter = THREE.LinearFilter;
+    water.minFilter = THREE.LinearFilter;
+    water.needsUpdate = true;
     const light = new THREE.Vector3(-0.542, 0.643, -0.542).normalize();
     const uniforms: Record<string, THREE.IUniform> = {
       uLight: { value: light },
@@ -511,13 +528,16 @@ export class TerrainScene {
       uFogNear: { value: 2500 },
       uFogFar: { value: 14000 },
       uDark: { value: 0 },
+      uGroundZ: { value: groundZ },
+      uWater: { value: water },
+      cWater: { value: new THREE.Color() },
     };
     this.applyPalette(uniforms);
     const mat = new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader: FRAG, uniforms });
     const mesh = new THREE.Mesh(geo, mat);
     mesh.frustumCulled = false;
     const reach = Math.min(grid.ci, grid.nx - 1 - grid.ci, grid.cj, grid.ny - 1 - grid.cj) * grid.cell;
-    return { mesh, glow, vis, uniforms, reach };
+    return { mesh, glow, vis, water, uniforms, reach };
   }
 
   setResult(r: ResultData | null, listenerY: number) {
@@ -760,6 +780,7 @@ export class TerrainScene {
       (p.mesh.material as THREE.Material).dispose();
       p.glow.dispose();
       p.vis.dispose();
+      p.water.dispose();
     }
     if (this.blocks) {
       this.blocks.geometry.dispose();

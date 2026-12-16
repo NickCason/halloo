@@ -37,8 +37,8 @@ function stairBase(p: StepPyramid): number {
   return p.top / 2 + p.steps * p.tread;
 }
 
-/** Height of the pyramid above its base at a local point (0 outside). */
-export function pyramidHeight(p: StepPyramid, east: number, north: number): number {
+/** Height of the pyramid above its base at a local point (0 outside). `body` = terraces only. */
+export function pyramidHeight(p: StepPyramid, east: number, north: number, body = false): number {
   const x = east - p.east;
   const y = north - p.north;
   const ax = Math.abs(x);
@@ -46,13 +46,13 @@ export function pyramidHeight(p: StepPyramid, east: number, north: number): numb
   const half = p.base / 2;
   const topHalf = p.top / 2;
   // temple
-  if (ax <= p.templeSide / 2 && ay <= p.templeSide / 2) return p.platformHeight + p.templeHeight;
+  if (!body && ax <= p.templeSide / 2 && ay <= p.templeSide / 2) return p.platformHeight + p.templeHeight;
   // staircases, one centred on each side
   const stairHalf = p.stairWidth / 2;
   const sb = stairBase(p);
   const onNS = ax <= stairHalf && ay > topHalf && ay <= sb;
   const onEW = ay <= stairHalf && ax > topHalf && ax <= sb;
-  if (onNS || onEW) {
+  if (!body && (onNS || onEW)) {
     const fromBase = sb - (onNS ? ay : ax);
     const k = Math.min(p.steps, Math.floor(fromBase / p.tread) + 1);
     return Math.min(p.platformHeight, k * p.rise);
@@ -100,7 +100,8 @@ export function structureLevel(ground: Heightfield, s: Structure, cell: number, 
       const east = (i - ci) * cell;
       const g = ground.contains(east, north) ? ground.height(east, north) : 0;
       const k = j * nx + i;
-      groundOnly[k] = g;
+      // drawn as ground: the terraced body with its inclined faces; the stairs and temple are blocks
+      groundOnly[k] = g + pyramidHeight(s, east, north, true);
       const h = pyramidHeight(s, east, north);
       hf.z[k] = g + h;
       if (h > 0) hf.mat[k] = Mat.Masonry;
@@ -115,12 +116,6 @@ export function pyramidBlocks(p: StepPyramid, baseZ: number) {
   const blocks: { ring: Float32Array; base: number; top: number }[] = [];
   const rect = (cx: number, cy: number, hw: number, hh: number) =>
     new Float32Array([cx - hw, cy - hh, cx + hw, cy - hh, cx + hw, cy + hh, cx - hw, cy + hh]);
-  const half = p.base / 2;
-  const topHalf = p.top / 2;
-  for (let t = 0; t < p.terraces; t++) {
-    const hw = half - ((half - topHalf) * t) / p.terraces;
-    blocks.push({ ring: rect(p.east, p.north, hw, hw), base: baseZ + (t / p.terraces) * p.platformHeight, top: baseZ + ((t + 1) / p.terraces) * p.platformHeight });
-  }
   const hs = p.stairWidth / 2;
   const sb = stairBase(p);
   for (let k = 1; k <= p.steps; k++) {

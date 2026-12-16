@@ -108,6 +108,7 @@
       valley: cssVar('--ground-low'),
       shadow: cssVar('--ground-shadow'),
       light: cssVar('--ground-light'),
+      water: cssVar('--ground-water'),
       ink: cssVar('--ink'),
       blue: cssVar('--blue'),
       red: cssVar('--red'),
@@ -469,9 +470,16 @@
     }
   }
 
+  let noScene = $state(false);
   onMount(() => {
-    scene = new TerrainScene(canvas, palette());
-    scene.onFrame = updateLabels;
+    try {
+      scene = new TerrainScene(canvas, palette());
+    } catch {
+      // no WebGL: the picture is gone, but every echo can still be heard
+      scene = null;
+      noScene = true;
+    }
+    if (scene) scene.onFrame = updateLabels;
     lookUpName();
     // test hook: freeze the picture at a moment after the call
     (window as unknown as { __halloo: unknown }).__halloo = {
@@ -489,7 +497,7 @@
       elapsed: () => elapsed,
       named: () => named.map((e) => ({ t: e.t, distance: e.distance, levelDb: e.levelDb })),
     };
-    scene.onTap = moveTo;
+    if (scene) scene.onTap = moveTo;
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
     const onScheme = () => scene?.setPalette(palette());
     mq.addEventListener('change', onScheme);
@@ -588,6 +596,9 @@
     <button class="more" onclick={() => (panelOpen = !panelOpen)} aria-expanded={panelOpen} disabled={!result}>Details</button>
   </header>
 
+  {#if noScene}
+    <p class="noscene">This browser cannot draw the 3D ground (WebGL is off), but you can still call and hear every echo.</p>
+  {/if}
   {#if phase === 'loading'}
     <div class="loading" role="status" aria-live="polite">
       <p class="stage">{stageText(progress)}</p>
@@ -795,6 +806,14 @@
     gap: 0.5rem;
     justify-content: center;
     margin-top: 0.75rem;
+  }
+  .noscene {
+    position: absolute;
+    top: 30%;
+    left: 1.5rem;
+    right: 1.5rem;
+    text-align: center;
+    color: var(--ink-2);
   }
   .credit {
     position: absolute;

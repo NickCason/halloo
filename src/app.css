@@ -20,6 +20,7 @@
   --ground-low: #c3cdb9;
   --ground-shadow: #5f6688;
   --ground-light: #fff9e8;
+  --ground-water: #b4c6cf;
   --shadow-sheet: 0 -1px 0 rgba(29, 40, 51, 0.12), 0 -12px 32px rgba(29, 40, 51, 0.08);
 
   --serif: 'IM Fell English', 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
@@ -57,6 +58,7 @@
     --ground-low: #56677a;
     --ground-shadow: #161d2b;
     --ground-light: #d6e1f5;
+    --ground-water: #2a3d57;
     --shadow-sheet: 0 -1px 0 rgba(0, 0, 0, 0.4), 0 -12px 32px rgba(0, 0, 0, 0.35);
     color-scheme: dark;
   }
