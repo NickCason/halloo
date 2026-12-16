@@ -51,6 +51,8 @@ export interface EchoInput {
   rayEnd?: number;
   /** Called every 128 rays with the fraction of this call's rays done. */
   onProgress?: (frac: number) => void;
+  /** Replace every surface's per-band reflection split (tests). */
+  testSurface?: { spec: number; diff: number; gloss: number; roughness: number };
 }
 
 export interface EchoEvent {
@@ -188,6 +190,15 @@ export function computeEchoes(inp: EchoInput): EchoField {
   const rightN = -Math.sin(inp.heading);
 
   const { spec: specTab, diff: diffTab, gloss: glossTab, rough2: roughTab } = materialTables();
+  if (inp.testSurface) {
+    const t = inp.testSurface;
+    for (let b = 0; b < NB; b++) {
+      specTab[b] = t.spec;
+      diffTab[b] = t.diff;
+      glossTab[b] = t.gloss;
+    }
+    roughTab[0] = t.roughness * t.roughness;
+  }
   // How much each band matters to the ear for a shouted call (A-weighting x a typical shout).
   const LOUD = BANDS.map((f, b) => {
     const aW = [-16.1, -8.6, -3.2, 0, 1.2, 1.0, -1.1][b];
@@ -217,31 +228,47 @@ export function computeEchoes(inp: EchoInput): EchoField {
   let facingPatches = 0;
   let visibleArea = 0;
 
-  // Height (and cross-slope) at a horizontal range, blending neighbouring levels across the outer
-  // 15% of each fine level so that no false step (and no false echo ring) appears at the seam.
-  const sampleAt = (rho: number, e: number, n: number, te: number, tn: number, out: Float64Array): number => {
+  // Height and slopes at a horizontal range, blending neighbouring levels across the outer 15%
+  // of each fine level so that no false step (and no false echo ring) appears at the seam.
+  // out = [z, radial slope, tangential slope]. On steep cells the exact gradient of the bilinear
+  // surface is used, so a facade's tilt agrees with where its pieces sit.
+  const gTmp = new Float64Array(2);
+  const slopes = (hf: Heightfield, e: number, n: number, de: number, dn: number, te: number, tn: number, o: Float64Array, w: number) => {
+    let gxv = hf.sample(hf.gx, e, n);
+    let gyv = hf.sample(hf.gy, e, n);
+    if (gxv * gxv + gyv * gyv > 1) {
+      hf.gradExact(e, n, gTmp);
+      gxv = gTmp[0];
+      gyv = gTmp[1];
+    }
+    o[1] += w * (gxv * de + gyv * dn);
+    o[2] += w * (gxv * te + gyv * tn);
+  };
+  const sampleAt = (rho: number, e: number, n: number, de: number, dn: number, te: number, tn: number, out: Float64Array, withSlopes = true): number => {
     let li = 0;
     while (li < levels.length - 1 && rho >= levels[li].maxRange) li++;
     const lv = levels[li];
     if (!lv.hf.contains(e, n)) return -1;
-    let z = lv.hf.height(e, n);
-    let gt = lv.hf.sample(lv.hf.gx, e, n) * te + lv.hf.sample(lv.hf.gy, e, n) * tn;
+    out[0] = lv.hf.height(e, n);
+    out[1] = 0;
+    out[2] = 0;
     if (li < levels.length - 1) {
       const blend0 = lv.maxRange * 0.85;
-      if (rho > blend0) {
-        const nx = levels[li + 1];
-        if (nx.hf.contains(e, n)) {
-          const w = (rho - blend0) / (lv.maxRange - blend0);
-          z = z * (1 - w) + nx.hf.height(e, n) * w;
-          gt = gt * (1 - w) + (nx.hf.sample(nx.hf.gx, e, n) * te + nx.hf.sample(nx.hf.gy, e, n) * tn) * w;
+      const nx = levels[li + 1];
+      if (rho > blend0 && nx.hf.contains(e, n)) {
+        const w = (rho - blend0) / (lv.maxRange - blend0);
+        out[0] = out[0] * (1 - w) + nx.hf.height(e, n) * w;
+        if (withSlopes) {
+          slopes(lv.hf, e, n, de, dn, te, tn, out, 1 - w);
+          slopes(nx.hf, e, n, de, dn, te, tn, out, w);
         }
+        return li;
       }
     }
-    out[0] = z;
-    out[1] = gt;
+    if (withSlopes) slopes(lv.hf, e, n, de, dn, te, tn, out, 1);
     return li;
   };
-  const tmpS = new Float64Array(2);
+  const tmpS = new Float64Array(3);
 
   const jStart = inp.rayStart ?? 0;
   const jEnd = Math.min(N, inp.rayEnd ?? N);
@@ -266,20 +293,40 @@ export function computeEchoes(inp: EchoInput): EchoField {
     for (;;) {
       let li = 0;
       while (li < levels.length - 1 && rhoV >= levels[li].maxRange) li++;
-      const step = levels[li].step;
-      const rhoN = rhoV + step;
+      const g = levels[li].hf;
+      // next vertex: one step on, or the next grid line of this level, whichever is nearer,
+      // so that no segment straddles two cells of the bilinear surface
+      let rhoN = rhoV + levels[li].step;
+      const gi = g.ci + (rhoV * de) / g.cell;
+      const gj = g.cj - (rhoV * dn) / g.cell;
+      if (de > 1e-9) rhoN = Math.min(rhoN, ((Math.floor(gi + 1e-7) + 1 - g.ci) * g.cell) / de);
+      else if (de < -1e-9) rhoN = Math.min(rhoN, ((Math.ceil(gi - 1e-7) - 1 - g.ci) * g.cell) / de);
+      if (dn > 1e-9) rhoN = Math.min(rhoN, ((g.cj - (Math.ceil(gj - 1e-7) - 1)) * g.cell) / dn);
+      else if (dn < -1e-9) rhoN = Math.min(rhoN, ((g.cj - (Math.floor(gj + 1e-7) + 1)) * g.cell) / dn);
+      if (li < levels.length - 1) rhoN = Math.min(rhoN, levels[li].maxRange);
+      if (rhoN <= rhoV + 1e-6) rhoN = rhoV + 1e-3;
+      const step = rhoN - rhoV;
       if (rhoN > maxRange) break;
-      const liN = sampleAt(rhoN, rhoN * de, rhoN * dn, te, tn, tmpS);
+      const liN = sampleAt(rhoN, rhoN * de, rhoN * dn, de, dn, te, tn, tmpS, false);
       if (liN < 0) break;
       const zN = tmpS[0];
       const dz = zN - zV;
       // Steep segments (cliffs, facades) are split so that no piece is taller than one step:
       // the mirror point of a wall sits at YOUR height, and it must be sampled there.
       const segLen = Math.sqrt(step * step + dz * dz);
-      const M = Math.max(1, Math.ceil(segLen / step));
-      const sr = dz / step;
+      const M = Math.max(1, Math.ceil(segLen / levels[li].step));
       const subStep = step / M;
       let segVisible = false;
+      // one segment lies within one grid cell: its tilt, surface and grid sample are shared,
+      // worked out once, and only if some of it is in sight
+      let segReady = false;
+      let li2 = -1;
+      let sr = 0;
+      let gt = 0;
+      let cellIdx = -1;
+      let nlen = 1;
+      let mo = 0;
+      let m2r = 0.25;
       for (let m = 0; m < M; m++) {
         const f = (m + 0.5) / M;
         const rho = rhoV + f * step;
@@ -295,11 +342,35 @@ export function computeEchoes(inp: EchoInput): EchoField {
         visibleArea += dAh;
         if (rho > 100) vista[azBin] += dAh;
         if (rho < inp.minRange) continue;
+        if (!segReady) {
+          segReady = true;
+          const rhoMid = rhoV + 0.5 * step;
+          const eMid = rhoMid * de;
+          const nMid = rhoMid * dn;
+          li2 = sampleAt(rhoMid, eMid, nMid, de, dn, te, tn, tmpS);
+          sr = tmpS[1];
+          gt = tmpS[2];
+          const hfMid = li2 >= 0 ? levels[li2].hf : null;
+          cellIdx = hfMid ? hfMid.index(eMid, nMid) : -1;
+          const slopeT = Math.sqrt(sr * sr + gt * gt);
+          nlen = Math.sqrt(1 + slopeT * slopeT);
+          let mat = inp.forceMaterial ?? (cellIdx >= 0 && hfMid ? hfMid.mat[cellIdx] : 255);
+          if (mat === 255) mat = materialFromSlope(slopeT);
+          else if (inp.forceMaterial === undefined && (mat === Mat.Forest || mat === Mat.Grass || mat === Mat.Sand)) {
+            // land-cover maps paint whole mountainsides; trees and turf do not hold to cliffs
+            if (slopeT > 1.43) mat = Mat.Rock;
+            else if (slopeT > 1.0) mat = Mat.Mixed;
+          }
+          mo = mat * NB;
+          // Elevation data smooths cliffs: a 50-degree slope in the grid is, on the ground, a
+          // stack of near-vertical faces and ledges. Steep ground therefore carries rougher facets.
+          const steepK = slopeT <= 0.47 ? 0 : slopeT >= 1.43 ? 1 : (slopeT - 0.47) / 0.96;
+          const mSteep = 0.35 + 0.45 * steepK * steepK * (3 - 2 * steepK);
+          m2r = inp.testSurface ? roughTab[0] : Math.max(roughTab[mat], mSteep * mSteep);
+        }
+        if (li2 < 0) continue;
         const e = rho * de;
         const n = rho * dn;
-        const li2 = sampleAt(rho, e, n, te, tn, tmpS);
-        if (li2 < 0) continue;
-        const gt = tmpS[1];
         const vz = zL - z;
         const r2 = rho * rho + vz * vz;
         const r = Math.sqrt(r2);
@@ -307,21 +378,8 @@ export function computeEchoes(inp: EchoInput): EchoField {
         const nu = (sr * rho + vz) / r;
         if (nu <= 0) continue; // the ground faces away from you
         facingPatches++;
-        const nlen = Math.sqrt(1 + sr * sr + gt * gt);
         const cosA = nu / nlen;
         const dS = dAh * nlen;
-        const hf = levels[li2].hf;
-        const cellIdx = hf.index(e, n);
-
-        let mat = inp.forceMaterial ?? (cellIdx >= 0 ? hf.mat[cellIdx] : 255);
-        if (mat === 255) mat = materialFromSlope(Math.sqrt(sr * sr + gt * gt));
-        else if (inp.forceMaterial === undefined && (mat === Mat.Forest || mat === Mat.Grass || mat === Mat.Sand)) {
-          // land-cover maps paint whole mountainsides; trees and turf do not hold to cliffs
-          const st = Math.sqrt(sr * sr + gt * gt);
-          if (st > 1.43) mat = Mat.Rock;
-          else if (st > 1.0) mat = Mat.Mixed;
-        }
-        const mo = mat * NB;
         const ri = Math.min(airN - 1, r | 0);
         const ao = ri * NB;
 
@@ -336,12 +394,6 @@ export function computeEchoes(inp: EchoInput): EchoField {
         // backscatter falls well below Lambert's law there. An extra cos^2 keeps facing slopes
         // as they were and silences the ground at your feet (at 30 m it meets the call at 3 deg).
         const baseD = (cosA * cosA * cosA * cosA * dS * invPi) / (r2 * r2);
-        // Elevation data smooths cliffs: a 50-degree slope in the grid is, on the ground, a stack
-        // of near-vertical faces and ledges. Steep ground therefore carries rougher facets.
-        const slopeT = Math.sqrt(sr * sr + gt * gt);
-        const steepK = slopeT <= 0.47 ? 0 : slopeT >= 1.43 ? 1 : (slopeT - 0.47) / 0.96;
-        const mSteep = 0.35 + 0.45 * steepK * steepK * (3 - 2 * steepK);
-        const m2r = Math.max(roughTab[mat], mSteep * mSteep);
         const tan2 = (1 - cosA * cosA) / (cosA * cosA);
         const cos4 = cosA * cosA * cosA * cosA;
         const beck = Math.exp(-tan2 / m2r) / (Math.PI * m2r * cos4);

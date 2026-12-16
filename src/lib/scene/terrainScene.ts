@@ -616,12 +616,12 @@ export class TerrainScene {
   }
 
   /** Frame the spot, looking toward a compass bearing (degrees), from a distance in metres. */
-  frame(bearingDeg: number, distance: number, instant = false) {
+  frame(bearingDeg: number, distance: number, instant = false, pitchDeg = 21) {
     const b = (bearingDeg * Math.PI) / 180;
     // orbit around you: camera behind and above, looking over your shoulder
     const target = new THREE.Vector3(0, this.listenerY, 0);
     const back = new THREE.Vector3(-Math.sin(b), 0, Math.cos(b));
-    const pitch = (21 * Math.PI) / 180;
+    const pitch = (pitchDeg * Math.PI) / 180;
     const pos = target.clone().add(back.multiplyScalar(distance * Math.cos(pitch))).add(new THREE.Vector3(0, distance * Math.sin(pitch), 0));
     if (instant) {
       this.camera.position.copy(pos);

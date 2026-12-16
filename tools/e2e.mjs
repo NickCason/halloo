@@ -149,6 +149,27 @@ const TESTS = {
     }
   },
 
+  async live() {
+    if (ENGINE !== 'chromium') return 'skipped (fake microphone is Chromium-only)';
+    const { browser, page, errors } = await newPage();
+    try {
+      await page.goto(BASE + '#/at/37.73036,-119.57317', { waitUntil: 'domcontentloaded' });
+      check((await waitPhase(page, ['ready', 'error'])) === 'ready', 'ready');
+      await page.getByRole('radio', { name: 'Your voice' }).click();
+      await page.getByLabel(/Live/).check();
+      await page.locator('button.call').click();
+      await waitPhase(page, 'live', 8000);
+      // the fake microphone plays a call on a loop: the wave must start from it
+      await page.waitForFunction(() => window.__halloo.elapsed() > 0.2, null, { timeout: 12000, polling: 200 });
+      await page.screenshot({ path: `${OUT}/${ENGINE}-live.png` });
+      await page.locator('button.call').click();
+      await waitPhase(page, 'ready', 5000);
+      check(errors.length === 0, `no page errors: ${errors.join(' | ')}`);
+    } finally {
+      await browser.close();
+    }
+  },
+
   async details() {
     const { browser, page, errors } = await newPage({ w: 1280, h: 800 });
     try {

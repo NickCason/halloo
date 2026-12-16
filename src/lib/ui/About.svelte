@@ -52,7 +52,8 @@
     <h2>What it checks</h2>
     <p>The engine is tested against cases with known answers:</p>
     <ul>
-      <li>A wall at distance <i>d</i> must answer after exactly 2<i>d</i>/<i>c</i>, at the level of a mirror image of you, within 1.5 dB.</li>
+      <li>A wall at distance <i>d</i> must answer after exactly 2<i>d</i>/<i>c</i>, at the level of a mirror image of you, within half a decibel (in practice it agrees to a hundredth), whatever the grid size or number of rays.</li>
+      <li>Rough rock, modelled as many small tilted faces, must return over a broad face the same total energy a mirror would.</li>
       <li>Nothing may come back from behind a wall.</li>
       <li>Air absorption must match the published tables of ISO 9613 at four temperatures and humidities.</li>
       <li>A narrow pillar must return less bass than a broad wall, as Fresnel diffraction predicts.</li>
@@ -64,7 +65,7 @@
     <h2>What it cannot hear</h2>
     <ul>
       <li><b>Sheer cliffs are smoothed.</b> Elevation data comes in steps of 5 to 30 m, so a vertical wall appears as a steep slope. Halloo treats steep ground as a stack of small faces to make up for it, but real sheer walls often answer louder and cleaner than it predicts.</li>
-      <li><b>One bounce only.</b> Echoes of echoes, such as the flutter between two canyon walls, are not yet included.</li>
+      <li><b>One bounce only.</b> Echoes of echoes are not yet included: neither the flutter between two canyon walls nor the extra answer a wall gives where it meets level ground, which can make a street-level echo up to a few decibels louder.</li>
       <li><b>No sound over ridges.</b> Low notes bend over hilltops; Halloo treats every ridge as a hard edge.</li>
       <li><b>Still, even air.</b> Wind and layers of warm and cold air bend sound in reality. Halloo assumes calm air at 15 °C.</li>
       <li><b>Surfaces are estimates.</b> Their absorption and roughness come from typical values for rock, forest, grass, water and buildings, not from measurements of your spot. They set an echo's colour and strength, never its timing.</li>

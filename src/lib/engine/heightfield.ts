@@ -78,6 +78,28 @@ export class Heightfield {
     return this.sample(this.z, east, north);
   }
 
+  /**
+   * Exact gradient (d/d east, d/d north) of the bilinear surface at a point: the tilt of the
+   * very surface the heights come from. Sharp features (facades, cliffs) need this; the
+   * smoothed central-difference arrays gx/gy are better on gentle ground.
+   */
+  gradExact(east: number, north: number, out: Float64Array): void {
+    const fi = this.ci + east / this.cell;
+    const fj = this.cj - north / this.cell;
+    const i0 = Math.min(this.nx - 2, Math.max(0, fi | 0));
+    const j0 = Math.min(this.ny - 2, Math.max(0, fj | 0));
+    const tx = fi - i0;
+    const ty = fj - j0;
+    const nx = this.nx;
+    const k = j0 * nx + i0;
+    const a = this.z[k];
+    const b = this.z[k + 1];
+    const c = this.z[k + nx];
+    const d = this.z[k + nx + 1];
+    out[0] = ((b - a) * (1 - ty) + (d - c) * ty) / this.cell;
+    out[1] = -((c - a) * (1 - tx) + (d - b) * tx) / this.cell; // rows grow south
+  }
+
   /** Nearest-sample index for local (east, north), or -1 outside. */
   index(east: number, north: number): number {
     const i = Math.round(this.ci + east / this.cell);

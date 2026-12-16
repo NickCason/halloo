@@ -5,6 +5,7 @@
   import { TerrainScene, type Palette } from '../scene/terrainScene';
   import { audioContext, play, renderPerformance, unlockAudio, type Playback, type Rendered } from '../audio/player';
   import { Recorder } from '../audio/mic';
+  import { LiveEcho } from '../audio/live';
   import { SOURCES, synthSource, type SourceId } from '../audio/sources';
   import { encodeWav } from '../engine/wav';
   import { compassPoint } from '../engine/geo';
@@ -26,7 +27,7 @@
   }
   let { lat, lon, heading: headingParam, sound, placeId, name }: Props = $props();
 
-  type Phase = 'loading' | 'ready' | 'recording' | 'rendering' | 'playing' | 'error';
+  type Phase = 'loading' | 'ready' | 'recording' | 'rendering' | 'playing' | 'live' | 'error';
   type Choice = SourceId | 'voice';
 
   const pool = new EnginePool();
@@ -54,6 +55,8 @@
   let lastRendered = $state.raw<Rendered | null>(null);
   let playback: Playback | null = null;
   let recorder: Recorder | null = null;
+  let live: LiveEcho | null = null;
+  let liveMode = $state(false);
   let rafId = 0;
   const cache = new Map<string, Promise<Rendered>>();
 
@@ -158,6 +161,7 @@
   }
 
   async function run() {
+    stopLive();
     cancelPlayback();
     pool.cancel();
     cache.clear();
@@ -329,6 +333,40 @@
     }
   }
 
+  async function startLive() {
+    if (phase !== 'ready' || !result) return;
+    micNote = null;
+    await unlockAudio();
+    live = new LiveEcho();
+    try {
+      await live.start(result.ir, boost ? boostDb : 0);
+    } catch (e) {
+      live = null;
+      const name = (e as DOMException)?.name;
+      micNote = name === 'NotAllowedError' ? 'Microphone access is off for this site. Allow it in your browser settings to talk live.' : 'No microphone was found, so live mode cannot start.';
+      return;
+    }
+    phase = 'live';
+    scene?.setAnimating(true);
+    const loop = () => {
+      if (phase !== 'live' || !live) return;
+      const t = live.poll();
+      recLevel = live.level;
+      elapsed = t;
+      scene?.setTime(t);
+      rafId = requestAnimationFrame(loop);
+    };
+    loop();
+  }
+
+  function stopLive() {
+    cancelAnimationFrame(rafId);
+    live?.stop();
+    live = null;
+    scene?.setAnimating(false);
+    if (phase === 'live') phase = 'ready';
+  }
+
   function startPlayback(r: Rendered) {
     cancelPlayback();
     lastRendered = r;
@@ -431,6 +469,10 @@
       phase: () => phase,
       result: () => result,
       envelope: () => envelope,
+      view: (bearing: number, distance: number, pitchDeg?: number) => {
+        scene?.setInsets(0, 0);
+        scene?.frame(bearing, distance, true, pitchDeg);
+      },
       elapsed: () => elapsed,
       named: () => named.map((e) => ({ t: e.t, distance: e.distance, levelDb: e.levelDb })),
     };
@@ -458,6 +500,7 @@
   });
 
   onDestroy(() => {
+    stopLive();
     cancelPlayback();
     recorder?.cancel();
     pool.cancel();
@@ -539,18 +582,25 @@
       {/each}
     </div>
     <div class="callrow">
+      {#if choice === 'voice'}
+        <label class="livetoggle">
+          <input type="checkbox" bind:checked={liveMode} disabled={phase === 'live' || phase === 'recording'} />
+          <span>Live<span class="sub">, with headphones</span></span>
+        </label>
+      {/if}
       <CallButton
-        mode={choice === 'voice' ? 'hold' : 'tap'}
-        state={phase === 'loading' || phase === 'error' ? 'disabled' : phase === 'recording' ? 'recording' : phase === 'rendering' ? 'busy' : phase === 'playing' ? 'playing' : 'idle'}
-        label={choice === 'voice' ? 'Hold to call' : 'Call'}
+        mode={choice === 'voice' && !liveMode ? 'hold' : 'tap'}
+        state={phase === 'loading' || phase === 'error' ? 'disabled' : phase === 'recording' ? 'recording' : phase === 'rendering' ? 'busy' : phase === 'playing' || phase === 'live' ? 'playing' : 'idle'}
+        label={choice === 'voice' ? (liveMode ? 'Talk live' : 'Hold to call') : 'Call'}
         level={recLevel}
         seconds={recSeconds}
         onstart={startVoice}
         onend={endVoice}
-        ontap={callSample}
-        onstop={stop}
+        ontap={() => (choice === 'voice' && liveMode ? startLive() : callSample())}
+        onstop={() => (phase === 'live' ? stopLive() : stop())}
       />
     </div>
+    {#if phase === 'live'}<p class="note" aria-live="polite">Listening. Call out, then pause: the land answers in your headphones.</p>{/if}
   </section>
 
   {#if panelOpen && result}
@@ -762,9 +812,26 @@
     border-color: var(--ink);
   }
   .callrow {
+    position: relative;
     display: flex;
     justify-content: center;
     padding-top: 0.2rem;
+  }
+  .livetoggle {
+    position: absolute;
+    left: 0.2rem;
+    top: 50%;
+    transform: translateY(-50%);
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.95rem;
+    max-width: calc(50% - 4.5rem);
+  }
+  .livetoggle input {
+    width: 1.15rem;
+    height: 1.15rem;
+    accent-color: var(--blue);
   }
   .tag {
     position: absolute;

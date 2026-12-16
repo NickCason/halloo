@@ -41,37 +41,42 @@ describe('a wall answers like a mirror', () => {
   // half-metre grid so the wall really is vertical (a coarse grid would lean it back,
   // and a leaning wall sends its mirror echo over your head, as a real one would)
   const hf = wallScene({ d, height: 120, cell: 0.5, half: 300 });
+  // ears 30 m up (a balcony, a boat on a cliff-lake): the wall's whole Fresnel zone is clear of the ground
   const field = computeEchoes({
     ...base,
+    listenerHeight: 30,
     levels: [{ hf, maxRange: 290, step: 0.5 }],
     maxRange: 290,
     forceMaterial: Mat.Water, // nearly a perfect mirror
   });
-  it('returns one dominant echo at 2d/c', () => {
+  const t0 = (2 * d) / field.c;
+  const mirrorEnergy = (f: typeof field) => {
+    const b = 3;
+    const dt = f.specDt[b];
+    let e = 0;
+    for (let i = Math.floor((t0 - 0.02) / dt); i < Math.ceil((t0 + 0.05) / dt); i++) e += 0.5 * (f.specL[b][i] + f.specR[b][i]);
+    return e;
+  };
+  const expected = ((1 - 0.02) * (1 - 0.08) * Math.pow(10, (-airAbsorptionDbPerM(1000) * 2 * d) / 10)) / (4 * d * d);
+  it('returns one dominant echo at 2d/c, from the north', () => {
     const loud = [...field.events].sort((a, b) => b.levelDb - a.levelDb)[0];
     expect(loud).toBeTruthy();
-    expect(loud.t).toBeGreaterThan((2 * d) / field.c - 0.006);
-    expect(loud.t).toBeLessThan((2 * d) / field.c + 0.006);
-    expect(Math.abs(((loud.bearing + 180) % 360) - 180)).toBeLessThan(10); // north
+    expect(Math.abs(loud.t - t0)).toBeLessThan(0.006);
+    expect(Math.abs(((loud.bearing + 180) % 360) - 180)).toBeLessThan(10);
   });
-  it('the mirror energy matches the image source within 1.5 dB at 1 kHz', () => {
-    // integrate the 1 kHz specular bins around the echo, both ears averaged
-    const b = 3;
-    const dt = field.specDt[b];
-    const t0 = (2 * Math.hypot(d, 0)) / field.c;
-    let e = 0;
-    for (let i = Math.floor((t0 - 0.02) / dt); i < Math.ceil((t0 + 0.05) / dt); i++) {
-      e += 0.5 * (field.specL[b][i] + field.specR[b][i]);
-    }
-    const refl = (1 - 0.02) * (1 - 0.08); // water at 1 kHz: absorption, scattering
-    const air = Math.pow(10, (-airAbsorptionDbPerM(1000) * 2 * d) / 10);
-    const expected = (refl * air) / (4 * d * d);
-    const errDb = 10 * Math.log10(e / expected);
-    expect(Math.abs(errDb)).toBeLessThan(1.5);
+  it('the mirror energy equals the image source within 0.5 dB', () => {
+    expect(Math.abs(10 * Math.log10(mirrorEnergy(field) / expected))).toBeLessThan(0.5);
   });
   it('nothing comes back from behind the wall', () => {
     const behind = field.events.filter((ev) => ev.t > (2 * (d + 30)) / field.c);
     for (const ev of behind) expect(ev.levelDb).toBeLessThan(-80);
+  });
+  it('with ears near the ground, half the Fresnel zone is lost below it (one bounce: about -2 dB)', () => {
+    // the ground-wall corner would give it back by a second bounce, which is not modelled
+    const low = computeEchoes({ ...base, levels: [{ hf, maxRange: 290, step: 0.5 }], maxRange: 290, forceMaterial: Mat.Water });
+    const err = 10 * Math.log10(mirrorEnergy(low) / expected);
+    expect(err).toBeLessThan(-0.5);
+    expect(err).toBeGreaterThan(-4);
   });
 });
 
@@ -191,4 +196,32 @@ describe('scattering conserves energy', () => {
     expect(e).toBeGreaterThan(mirror * 0.96 * 0.4 * 0.3);
     expect(e).toBeLessThan(mirror * 0.96 * 0.4 * 3);
   });
+});
+
+describe('a rough mirror returns what a mirror would', () => {
+  // all reflected energy in the rough-mirror lobe; a broad wall square to you: the lobe must
+  // return, in total, the image-source energy 1/(4 d^2) (Beckmann facets conserve energy)
+  const d = 60;
+  const hf = wallScene({ d, height: 400, cell: 0.5, half: 420 });
+  for (const roughness of [0.2, 0.45]) {
+    it(`facet roughness ${roughness}`, () => {
+      const f = computeEchoes({
+        ...base,
+        listenerHeight: 200,
+        rays: 8192,
+        levels: [{ hf, maxRange: 410, step: 0.5 }],
+        maxRange: 410,
+        forceMaterial: 0,
+        testSurface: { spec: 0, diff: 0, gloss: 1, roughness },
+      });
+      let e = 0;
+      // 125 Hz band: negligible air absorption over 120 m
+      for (let i = 0; i < f.diffL[0].length; i++) e += 0.5 * (f.diffL[0][i] + f.diffR[0][i]);
+      const air = Math.pow(10, (-airAbsorptionDbPerM(125) * 2 * d) / 10);
+      const errDb = 10 * Math.log10(e / ((1 / (4 * d * d)) * air));
+      // a finite wall (400 m tall, 800 m wide at 60 m) catches almost all of the lobe
+      expect(errDb).toBeGreaterThan(-1.5);
+      expect(errDb).toBeLessThan(0.5);
+    });
+  }
 });
